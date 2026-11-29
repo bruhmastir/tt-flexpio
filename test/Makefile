@@ -9,12 +9,13 @@ SRC_DIR = $(PWD)/../src
 # PROJECT_SOURCES = project.v
 # List all Verilog files needed for the simulation
 PROJECT_SOURCES += project.v
-PROJECT_SOURCES += flexpio_core.v
 PROJECT_SOURCES += program_counter.v
 PROJECT_SOURCES += instruction_memory.v
 PROJECT_SOURCES += register_file.v
 PROJECT_SOURCES += instruction_decoder.v
-PROJECT_SOURCES += wait_timer.v
+PROJECT_SOURCES += alu.v
+PROJECT_SOURCES += jump_unit.v
+PROJECT_SOURCES += pin_driver.v
 
 ifneq ($(GATES),yes)
 

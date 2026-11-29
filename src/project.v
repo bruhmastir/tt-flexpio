@@ -1,46 +1,27 @@
 /*
- * Copyright (c) 2026 bruhmastir
+ * Copyright (c) 2024 Your Name
  * SPDX-License-Identifier: Apache-2.0
  */
 
 `default_nettype none
 
-module tt_um_bruhmastir_flexpio (
-    input  wire [7:0] ui_in,    // Dedicated inputs (unused for now, tied off)
-    output wire [7:0] uo_out,   // Dedicated outputs (unused for now, tied off)
+module tt_um_example (
+    input  wire [7:0] ui_in,    // Dedicated inputs
+    output wire [7:0] uo_out,   // Dedicated outputs
     input  wire [7:0] uio_in,   // IOs: Input path
     output wire [7:0] uio_out,  // IOs: Output path
-    output wire [7:0] uio_oe,   // IOs: Enable path (1 = output, 0 = input)
-    input  wire       ena,      // always 1 when the design is powered, can be ignored
+    output wire [7:0] uio_oe,   // IOs: Enable path (active high: 0=input, 1=output)
+    input  wire       ena,      // always 1 when the design is powered, so you can ignore it
     input  wire       clk,      // clock
     input  wire       rst_n     // reset_n - low to reset
 );
 
-    // Tie off unused dedicated outputs
-    assign uo_out = 8'd0;
+  // All output pins must be assigned. If not used, assign to 0.
+  assign uo_out  = ui_in + uio_in;  // Example: ou_out is the sum of ui_in and uio_in
+  assign uio_out = 0;
+  assign uio_oe  = 0;
 
-    // Internal wires for our core's GPIO control and data path
-    wire [7:0] gio;
-    wire [7:0] core_gio_out;
-    wire [7:0] core_gio_dir;
-
-    // Bridge Tiny Tapeout's input path into our core's bidirectional bus when pins are inputs
-    // In Tiny Tapeout, uio_in reads the physical pin state regardless of direction
-    assign gio = uio_in;
-
-    // Instantiate our custom FlexPIO core
-    flexpio_core core_inst (
-        .clk(clk),
-        .rst_n(rst_n),
-        .gio(gio) // Route the bridged pin input into the core's gio bus
-    );
-
-    // Route our core's internal driver states directly to Tiny Tapeout's UIO ports
-    // (Note: To access internal registers of core_inst cleanly, we can expose them 
-    // or map them based on core_inst's internal names).
-    
-    // For now, let's map them directly:
-    assign uio_out = core_inst.gpio_out;
-    assign uio_oe  = core_inst.gpio_dir;
+  // List all unused inputs to prevent warnings
+  wire _unused = &{ena, clk, rst_n, 1'b0};
 
 endmodule
