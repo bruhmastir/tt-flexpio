@@ -1,25 +1,49 @@
-module program_counter (
+module program_counter #(
+	parameter ADDR_W = 7         // Address width: 7 = 128 words, 8 = 256 words (ISA allows up to 8)
+) (
 	input wire clk,
 	input wire rst_n,          // Active-low reset
-	input wire jmp_en,         // High if a JMP instruction is executed
-	input wire [6:0] jmp_addr, // Target address to jump to (7 bits for 128 lines)
-	input wire waiting,
-	output reg [6:0] pc,        // Current instruction address
-	output reg [6:0] clk_counter // For debugging, instead of counting cycles by hand TODO: Remove
+	input wire waiting,        // Stall: hold the PC (DELAY / WAIT / serial transfer / halt)
+	input wire jmp_en,         // JMP
+	input wire call_en,        // CALL: push return address (pc + 1), then jump
+	input wire ret_en,         // RET: pop return address
+	input wire cond_take,      // JMPA / JMPB taken (from jump_unit)
+	input wire [ADDR_W-1:0] jmp_addr, // Target for JMP / CALL / taken JMPA / JMPB (muxed by top level)
+	output reg [ADDR_W-1:0] pc,        // Current instruction address
+	output reg [8:0] clk_counter // For debugging, instead of counting cycles by hand TODO: Remove
 );
+
+	// Return stack, depth 2, built as a 2-entry shift register (no pointer needed):
+	//   CALL: ret1 <= ret0, ret0 <= pc + 1   (overflow: the oldest entry is dropped)
+	//   RET:  pc <= ret0, ret0 <= ret1, ret1 <= 0   (underflow: returns to address 0)
+	reg [ADDR_W-1:0] ret0, ret1;
+
+	wire [ADDR_W-1:0] pc_next_seq = pc + 1'b1;
 
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
-			pc <= 7'd0;        // On reset, start at line 0
-			clk_counter <= 7'd0; // On reset, start counting at 0 TODO: Remove
-		end else if (!waiting) begin
-			if (jmp_en) begin
-				pc <= jmp_addr;    // If jumping, go to target address
-			end else begin
-				pc <= pc + 1'b1;   // Otherwise, go to the next instruction
+			pc   <= {ADDR_W{1'b0}};        // On reset, start at line 0
+			ret0 <= {ADDR_W{1'b0}};
+			ret1 <= {ADDR_W{1'b0}};
+			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
+		end else begin 
+			if (!waiting) begin
+				if (call_en) begin
+					ret1 <= ret0;
+					ret0 <= pc_next_seq;
+					pc   <= jmp_addr;
+				end else if (ret_en) begin
+					pc   <= ret0;
+					ret0 <= ret1;
+					ret1 <= {ADDR_W{1'b0}};
+				end else if (jmp_en || cond_take) begin
+					pc <= jmp_addr;    // If jumping, go to target address
+				end else begin
+					pc <= pc_next_seq; // Otherwise, go to the next instruction
+				end
 			end
+			clk_counter <= clk_counter +1'b1;
 		end
-		clk_counter <= clk_counter +1'b1;
 	end
 
 endmodule

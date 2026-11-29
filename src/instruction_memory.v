@@ -1,15 +1,17 @@
-module instruction_memory (
-    input wire [6:0] addr,        // 7-bit address from the Program Counter (0 to 127)
+module instruction_memory #(
+    parameter ADDR_W = 7          // 7 = 128 words, 8 = 256 words
+) (
+    input wire [ADDR_W-1:0] addr, // Address from the Program Counter
     output reg [15:0] instr       // 16-bit instruction word output
 );
 
-    // Declare an array of 128 words, each 16 bits wide
-    reg [15:0] mem [0:127];
+    // Declare an array of 2^ADDR_W words, each 16 bits wide
+    reg [15:0] mem [0:(1<<ADDR_W)-1];
 
     initial begin
         // Initialize memory to zero (NOPs / safe defaults)
         integer i;
-        for (i = 0; i < 128; i = i + 1) begin
+        for (i = 0; i < (1<<ADDR_W); i = i + 1) begin
             mem[i] = 16'h0000;
         end
         

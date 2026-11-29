@@ -8,7 +8,7 @@
 SET 0b00000001 1    # Turn Pin 0 HIGH
 WAIT 10             # Hold HIGH for 10 cycles
 SET 0b00000001 0    # Turn Pin 0 LOW
-WAIT 10             # Hold LOW for 10 cycles
+WAIT 1             # Hold LOW for 10 cycles
 
 # --- Phase 2: Multi-Pin Simultaneous Activation (Pins 0, 1, 2) ---
 SET 0b00000111 1    # Drive Pins 0, 1, and 2 HIGH simultaneously
