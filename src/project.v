@@ -94,6 +94,16 @@ module tt_um_bruhmastir_flexpio (
 	// Wires from the ALU
 	// ------------------------------------------------------------------------------------------------------------
 	wire [7:0] alu_result; // Result from ALU
+
+	// ------------------------------------------------------------------------------------------------------------
+	// Wires from the jump unit
+	// ------------------------------------------------------------------------------------------------------------
+	wire cond_take; // 1 = conditional jump taken
+
+	// ------------------------------------------------------------------------------------------------------------
+	// Wires from the program counter
+	// ------------------------------------------------------------------------------------------------------------
+	wire [ADDR_W-1:0] pc;          // Current instruction address
 	
 
 
@@ -102,14 +112,28 @@ module tt_um_bruhmastir_flexpio (
 	// Helper wires
 	// ============================================================================================================
 	// ============================================================================================================
-	wire [7:0] wr_data = (wr_data_src_sel == 2'b00) ? immediate : 
-	               (wr_data_src_sel == 2'b01) ? rd_data1 : 
-	               (wr_data_src_sel == 2'b10) ? alu_result : 8'h00; // Default to 0 if no source selected
+	wire [7:0] in_data = uio_in & rd_data1;   // TODO serial unit: IN_S result
 	
-	wire cond_take;
+	reg [7:0] wr_data;
+	always @(*) begin
+		case (wr_data_src_sel)
+			2'b00:   wr_data = immediate;
+			2'b01:   wr_data = in_data;      // IN_P: masked pins (in_data)
+			2'b10:   wr_data = rd_data1;     // MOV: origin reg [7:5]
+			default: wr_data = alu_result;   // 2'b11: ALU
+		endcase
+	end
+
+	wire waiting = 1'b0; // TODO section 4: DELAY / WAIT / halt stall
+	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
+	reg [10:0] delay_cnt;
+
+
 
 	// ============================================================================================================
+	// ============================================================================================================
 	// Instantiating modules
+	// ============================================================================================================
 	// ============================================================================================================
 	
 	// Decoder instantiation
@@ -184,12 +208,40 @@ module tt_um_bruhmastir_flexpio (
 		.take(cond_take)
 	);
 
+	// Program counter instantiation
+	program_counter #(
+		.ADDR_W(ADDR_W)
+	) u_pc (
+		.clk(clk),
+		.rst_n(rst_n),
+		.waiting(waiting),
+		.jmp_en(jmp_en),
+		.call_en(call_en),
+		.ret_en(ret_en),
+		.cond_take(cond_take),
+		.jmp_addr(jmp_addr),
+		.pc(pc),
+		.clk_counter() // Not used in this top-level module
+	);
+
+	// Instruction memory instantiation
+	instruction_memory #(
+		.ADDR_W(ADDR_W)
+	) u_instr_mem (
+		.addr(pc),
+		.instr(instr)
+	);
+
+
+
+
+
 	// All output pins must be assigned. If not used, assign to 0.
 	assign uo_out  = 0;
 	assign uio_out = 0;
 	assign uio_oe  = 0;
 
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, clk, rst_n, 1'b0};
+	wire _unused = &{ena, halt, strobe, resume, dbg_sel, dbg_reg, 1'b0};
 
 endmodule

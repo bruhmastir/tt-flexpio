@@ -135,6 +135,8 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
   - 2026-11-29, user: widened the JMP/CALL address to `[7:0]` in the sheet; chose loader pins and readback.
+  - 2026-11-30, user: wrote the top level `project.v` sections 1-3 (module header, pin names, all wire declarations, the six module instantiations, write-data mux, jump-target mux). Claude guided section by section (port tables, an ALU instantiation as the worked example, the `case` form of the write-data mux and the `in_data` IN_P line) and reviewed it, catching a mis-ordered write-data mux and a duplicate `jmp_addr`.
+  - 2026-11-30, Claude: wrote the column H "Details" text for the ISA sheet; the user pasted it in. Recorded the selectable debug view as decided in these notes.
   - 2026-11-29, Claude: fixed the return-stack comment in `program_counter.v` (depth 4). User reverted `ADDR_W` to 7.
   - 2026-11-29, user: extended the return stack to depth 4 in `program_counter.v` and set its `ADDR_W` default to 8. Claude reviewed it and verified it in simulation (4-deep nesting, stall, overflow, underflow, PC wrap).
   - 2026-11-29, Claude: `jump_unit.v` (new; checked against a reference model with 200k random cases); `program_counter.v` rewritten with CALL/RET (depth-2 stack), conditional jumps and the stall input (directed test: nested calls, overflow, underflow, stall). Source lists updated in `info.yaml` and `test/Makefile`; `tt/` added to `.gitignore`.
