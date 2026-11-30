@@ -13,10 +13,10 @@ module program_counter #(
 	output reg [8:0] clk_counter // For debugging, instead of counting cycles by hand TODO: Remove
 );
 
-	// Return stack, depth 2, built as a 2-entry shift register (no pointer needed):
-	//   CALL: ret1 <= ret0, ret0 <= pc + 1   (overflow: the oldest entry is dropped)
-	//   RET:  pc <= ret0, ret0 <= ret1, ret1 <= 0   (underflow: returns to address 0)
-	reg [ADDR_W-1:0] ret0, ret1;
+	// Return stack, depth 4, built as a 4-entry shift register (no pointer needed):
+	//   CALL: ret3 <= ret2, ret2 <= ret1, ret1 <= ret0, ret0 <= pc + 1   (overflow: the oldest entry is dropped)
+	//   RET:  pc <= ret0, ret0 <= ret1, ret1 <= ret2, ret2 <= ret3, ret3 <= 0   (underflow: returns to address 0)
+	reg [ADDR_W-1:0] ret0, ret1, ret2, ret3;
 
 	wire [ADDR_W-1:0] pc_next_seq = pc + 1'b1;
 
@@ -25,17 +25,23 @@ module program_counter #(
 			pc   <= {ADDR_W{1'b0}};        // On reset, start at line 0
 			ret0 <= {ADDR_W{1'b0}};
 			ret1 <= {ADDR_W{1'b0}};
+			ret2 <= {ADDR_W{1'b0}};
+			ret3 <= {ADDR_W{1'b0}};
 			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
 		end else begin 
 			if (!waiting) begin
 				if (call_en) begin
+					ret3 <= ret2;
+					ret2 <= ret1;
 					ret1 <= ret0;
 					ret0 <= pc_next_seq;
 					pc   <= jmp_addr;
 				end else if (ret_en) begin
 					pc   <= ret0;
 					ret0 <= ret1;
-					ret1 <= {ADDR_W{1'b0}};
+					ret1 <= ret2;
+					ret2 <= ret3;
+					ret3 <= {ADDR_W{1'b0}};
 				end else if (jmp_en || cond_take) begin
 					pc <= jmp_addr;    // If jumping, go to target address
 				end else begin
