@@ -40,7 +40,7 @@ Things the rules require that are easy to forget:
   | `11` | high-Z (release the pin; this is what I2C open-drain needs) |
 - **WAIT:** stall while `(pins & mask) != (pattern & mask)`. Pattern is reg1 `[7:5]`, mask is reg2 `[4:2]`.
 - **DELAY:** 11-bit immediate cycle count `[10:0]`.
-- **CALL/RET:** hardware return stack, **depth 2**: 2 × 7-bit entries plus a 1-bit pointer, about 15 flops, which is negligible. Overflow behaviour is still to be decided.
+- **CALL/RET:** hardware return stack, **depth 4** (changed from 2 on 2026-11-29). It is a 4-entry shift register, about 32 flops at `ADDR_W` = 8. Overflow drops the oldest entry; underflow returns to address 0.
 - **JMP/CALL address field is `[7:0]` (8 bits)** (decided 2026-11-29, sheet updated). The ISA can reach 256 words; the instruction memory size is an RTL parameter `ADDR_W` (start at 7, i.e. 128 words).
 - **Jump conditions** (decided 2026-11-29). One comparator serves both classes:
 
@@ -135,6 +135,8 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
   - 2026-11-29, user: widened the JMP/CALL address to `[7:0]` in the sheet; chose loader pins and readback.
+  - 2026-11-29, Claude: fixed the return-stack comment in `program_counter.v` (depth 4). User reverted `ADDR_W` to 7.
+  - 2026-11-29, user: extended the return stack to depth 4 in `program_counter.v` and set its `ADDR_W` default to 8. Claude reviewed it and verified it in simulation (4-deep nesting, stall, overflow, underflow, PC wrap).
   - 2026-11-29, Claude: `jump_unit.v` (new; checked against a reference model with 200k random cases); `program_counter.v` rewritten with CALL/RET (depth-2 stack), conditional jumps and the stall input (directed test: nested calls, overflow, underflow, stall). Source lists updated in `info.yaml` and `test/Makefile`; `tt/` added to `.gitignore`.
   - 2026-11-29, Claude: RATE added to `flexpio_isa.vh` and the decoder (`is_rate`).
   - 2026-11-29, Claude: decoder outputs (call_en, 8-bit target_addr, target_src, rd_addr3, bit_index, out_mode/out_val, is_out_i/is_out_s/is_in_s, delay_count, target_pin, bit_count); `ADDR_W` parameter on `program_counter.v` and `instruction_memory.v`; new `pin_driver.v`; opcodes 011XX marked reserved. Verified by simulating all 32 opcodes, field extraction and pin_driver modes 00/10/11.
@@ -150,6 +152,31 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 - **Readback:** while halted, stream the instruction memory back out on `uo_out[7:0]`, two bytes per word, using the same strobe. This verifies the load.
 - When LOAD goes low, the core starts at PC 0.
 - Agreed 2026-11-29: 1 halt pin, 1 strobe pin, readback on `uo_out`. While halted, all `uio_oe = 0`, so the `uio` pins are inputs and only the host drives them; the core drives nothing. (The user first suggested "uio locked high"; that would fight the host's data, so the safe state is released.)
+
+## Pinout (phase 2, agreed 2026-11-29)
+
+| Pins | Running | Halted (loading) |
+|---|---|---|
+| `ui_in[7]` | HALT/LOAD = 0 | HALT/LOAD = 1 |
+| `ui_in[6]` | ignored | STROBE: the host toggles it once per byte |
+| `ui_in[5]` | RESUME (see below) | — |
+| `ui_in[4:0]` | debug view select: `[4:3]` view, `[2:0]` register number | spare |
+| `uio[7:0]` | the core's 8 GPIO pins (`pin_driver`) | inputs: program bytes |
+| `uo_out[7:0]` | **debug view** (selected by `ui_in[4:0]`) | readback, one byte per strobe |
+
+- **Why the debug view matters:** gate-level simulation runs on the synthesized netlist, where internal signal names are gone. The pins are the only reliable way to observe the core there. It also helps cocotb tests and demos.
+- **Loader address:** resets to 0 every time HALT rises.
+- **PC after HALT falls:** `ui_in[5]` RESUME (**decided 2026-11-29**). 0 = restart at address 0 (default); 1 = continue from where it was halted. That gives pause/resume and single-stepping for debugging.
+- **Debug view select (decided 2026-11-30):** `ui_in[4:3]` picks what `uo_out` shows while running:
+
+  | `ui_in[4:3]` | `uo_out` shows |
+  |---|---|
+  | `00` | `{stalled, PC[6:0]}` |
+  | `01` | register R`ui_in[2:0]` |
+  | `10` | live pin state (`uio_in`) |
+  | `11` | status: halted, DELAY/WAIT stall, serial busy, return-stack depth, ... |
+
+  This uses all spare `ui_in` pins, but it is only a mux, so pins can be reclaimed later (e.g. for pin mapping).
 
 ## Stretch goals and scalability (2026-11-29)
 
