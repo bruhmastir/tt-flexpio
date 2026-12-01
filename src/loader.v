@@ -58,7 +58,7 @@ module loader #(
 					byte_state <= 2'b01; // Ready to read back the high byte
 					load_addr <= start_addr; // Reset load address to start address
 				end
-			end else if (load_rise) begin
+			end else if (load_rise && halt) begin
 				if (strobe) begin
 					load_addr <= data_in[ADDR_W-1:0]; // Capture load address
 					start_addr <= data_in[ADDR_W-1:0]; // Capture start address
@@ -66,7 +66,7 @@ module loader #(
 				end else begin
 					byte_state <= 2'b00; // Reset byte state if not strobing
 				end
-			end else if (load_fall) begin
+			end else if (load_fall && halt) begin
 				load_addr <= start_addr; // Reset load address to start address
 				if (strobe) begin
 					byte_state <= 2'd2;
