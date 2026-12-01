@@ -144,6 +144,19 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
 
 - Target about **4 weeks** of work from 2026-11-29. The user has exams almost every week of December. Move fast, but this is a learning project.
 - Teach as we go, when each phase arrives: the chip flow (hardening), each protocol (UART, SPI, I2C, ...), gate-level simulation and the write-up.
+- **Estimate (2026-12-01).** Phases 1-2 took 3 intense days (Nov 29 - Dec 1). Remaining work, in focused days:
+
+  | Work | Days |
+  |---|---|
+  | Phase 5 first pass: run the TT flow, check area and timing | 1 |
+  | Serial unit (OUT_S / IN_S / RATE) + test | 2-3 |
+  | Phase 3: assembler for the new ISA, UART TX/RX programs, cocotb tests | 4-5 |
+  | Phase 6: SPI, then I2C (open-drain, ACK, clock stretching) | 4-6 |
+  | Phase 7: gate-level sim, randomized tests, README, ISA doc, write-up | 4-6 |
+  | **Total** | **15-21** |
+
+  At roughly half pace during December exams, that lands around **early to mid January**, leaving about a week of buffer before **18 Jan 2027**. Stretch goals are not in this estimate.
+- **Stretch-goal checkpoint: about 2027-01-01.** If UART, SPI and I2C are done and verified by then, pick one stretch goal; otherwise skip stretch goals and polish. Best value first: (1) a hardware shift/serializer unit (speeds up every protocol), (2) low-speed USB TX demo in firmware, (3) Ethernet TX (needs the serializer plus CRC32; unlikely in time).
 
 ## AI-use record (for the write-up)
 
