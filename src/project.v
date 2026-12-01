@@ -109,7 +109,7 @@ module tt_um_bruhmastir_flexpio (
 
 	// ============================================================================================================
 	// ============================================================================================================
-	// Helper wires
+	// Helper wires and logic
 	// ============================================================================================================
 	// ============================================================================================================
 	wire [7:0] in_data = uio_in & rd_data1;   // TODO serial unit: IN_S result
@@ -124,10 +124,40 @@ module tt_um_bruhmastir_flexpio (
 		endcase
 	end
 
-	wire waiting = 1'b0; // TODO section 4: DELAY / WAIT / halt stall
 	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
-	reg [10:0] delay_cnt;
 
+	// For stall logic
+	reg [10:0] delay_cnt;
+	reg delay_active;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			delay_cnt <= 11'd0;
+			delay_active <= 1'b0;
+		end else begin
+			if (is_delay) begin
+				if (!delay_active) begin
+					if (delay_count != 11'd0) begin      // K=0 is a NOP: don't start anything
+						delay_cnt    <= delay_count - 1'b1;
+						delay_active <= 1'b1;
+					end
+				end else if (!halt) begin           // not paused: count down
+					if (delay_cnt != 11'd0)
+						delay_cnt <= delay_cnt - 1'b1;
+					else
+						delay_active <= 1'b0;       // finished
+				end
+			end else begin
+				delay_active <= 1'b0;               // not a DELAY instruction, so not active
+			end
+		end
+	end
+	// Stall while a DELAY is on the decoder, except on the cycle its count has run out
+	// wire delay_stall = is_delay && !(delay_active && delay_cnt == 11'd0);
+	wire delay_stall = is_delay && (delay_active ? (delay_cnt != 11'd0)
+	                                             : (delay_count != 11'd0));
+	wire wait_stall = is_wait && ((uio_in & rd_data2) != (rd_data1 & rd_data2));
+
+	wire waiting = wait_stall || delay_stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
 
 
 	// ============================================================================================================
