@@ -135,8 +135,8 @@ The loader (phase 4) was pulled forward into phase 2 as section 6, because the t
 | 3 | Write-data mux and jump-target mux | done 2026-11-30 |
 | 4 | Stall logic (DELAY, WAIT, halt); `test/stall/` | done 2026-12-01 |
 | 5 | Pins: input synchronizer, `pin_driver`, halt release and gating; `test/pins/` | done 2026-12-01 |
-| 6 | Program loader: control-pin sync, edge detect, loader state, IMEM write port, readback, RESUME | in progress |
-| 7 | Debug view mux on `uo_out` | next |
+| 6 | Program loader: control-pin sync, edge detect, loader state, IMEM write port, readback, RESUME; `test/loader/` | done 2026-12-01 |
+| 7 | Debug view mux on `uo_out`; `test/debug/` | done 2026-12-01 |
 
 After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then phase 5 (run the flow to GDS early).
 
@@ -150,6 +150,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
 - **Before the rewrite** (October 2026): Gemini helped explain concepts and with scaffolding.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
+  - 2026-12-01, user: wrote section 7 (register-file debug read port, separate DELAY/WAIT stall outputs, return-stack depth counter, debug-view mux on `uo_out`). Claude reviewed it (unconnected `dbg_view`, missing `stack_depth` reset) and wrote `test/common/host_tasks.vh` (shared pin-level host tasks, `tb_loader.v` refactored onto it) and `test/debug/tb_debug.v` (29 pin-only checks: all ALU results via the register view, PC and stall bit, status byte with stack depth 2 inside nested CALLs, pin view, return to readback on halt); confirmed it catches three deliberately broken designs.
   - 2026-12-01, user: wrote section 6 (control-pin synchronizers and edge detectors, `src/loader.v`, IMEM write port and read-address mux, `uo_out` readback, PC/stall-unit `restart` for RESUME) and moved the stall logic into `src/stall_unit.v`; designed the LOAD pin and the start-address byte. Claude wrote the loader spec from the agreed protocol, reviewed each job (edge detectors on the unsafe flop, registered write data one cycle late, missing loader instance, halt wrapping the reset, DELAY state lost during readback and restart), and on request wrote `test/loader/tb_loader.v` (24 pin-only checks: load, readback, non-zero start address, address-only load, pin release, run, RESUME continue and restart), confirmed it catches three deliberately broken designs.
   - 2026-12-01, user: wrote section 5 of `project.v` (input synchronizer, pin_driver hookup, halt pin release, halt gating of register writes and pin updates) and the `test/pins/` testbench and program. Claude reviewed it, found the multi-driver bug and the "side effects repeat while halted" bug, then on request made `tb_pins.v` self-checking (PASS/FAIL task, non-idempotent `ADD R5, R5, R1` halt test, confirmed it fails without the gating) and wrote `test/run.sh`.
   - 2026-12-01, user: wrote the stall logic (DELAY counter, WAIT, halt) and fixed it through three review rounds; decided the DELAY timing and the assembler rule. Claude reviewed it, explained the bugs (missing arrival-cycle stall, halt restarting the count, stuck active flag), and wrote the first testbench `test/stall/tb_stall.v`, which the user then edited.
