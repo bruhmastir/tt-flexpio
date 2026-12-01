@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run one of the small Verilog testbenches.
+#   ./run.sh pins     -> test/pins/tb_pins.v
+#   ./run.sh stall    -> test/stall/tb_stall.v
+# Waveform: test/<name>/tb_<name>.vcd
+set -e
+name="${1:?usage: ./run.sh <test name, e.g. pins or stall>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+src="$here/../src"
+cd "$here/$name"
+iverilog -g2012 -I "$src" -o "tb_$name.vvp" "tb_$name.v" \
+	"$src/project.v" "$src/program_counter.v" "$src/instruction_memory.v" \
+	"$src/instruction_decoder.v" "$src/register_file.v" "$src/alu.v" \
+	"$src/jump_unit.v" "$src/pin_driver.v"
+vvp -n "tb_$name.vvp" | grep -v "Not enough words"
