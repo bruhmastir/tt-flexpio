@@ -39,7 +39,7 @@ Things the rules require that are easy to forget:
   | `10` | drive 0 |
   | `11` | high-Z (release the pin; this is what I2C open-drain needs) |
 - **WAIT:** stall while `(pins & mask) != (pattern & mask)`. Pattern is reg1 `[7:5]`, mask is reg2 `[4:2]`.
-- **DELAY:** 11-bit immediate cycle count `[10:0]`.
+- **DELAY** (timing decided 2026-12-01): the hardware field `[10:0]` = K stalls for exactly K extra cycles, so the instruction takes K+1 cycles (K = 0 acts as a NOP). The assembler hides the +1: source `DELAY N` means **N cycles in total**, emitted as K = N-1. `DELAY 1` becomes a NOP (`0000`), and `DELAY 0` emits nothing (labels must be resolved after this). Range: 1-2048 cycles. Verified in `test/stall/` (DELAY 3 = 4 cycles, DELAY 2 = 3 cycles in hardware terms).
 - **CALL/RET:** hardware return stack, **depth 4** (changed from 2 on 2026-11-29). It is a 4-entry shift register, about 32 flops at `ADDR_W` = 8. Overflow drops the oldest entry; underflow returns to address 0.
 - **JMP/CALL address field is `[7:0]` (8 bits)** (decided 2026-11-29, sheet updated). The ISA can reach 256 words; the instruction memory size is an RTL parameter `ADDR_W` (start at 7, i.e. 128 words).
 - **Jump conditions** (decided 2026-11-29). One comparator serves both classes:
@@ -134,6 +134,7 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 - **Before the rewrite** (October 2026): Gemini helped explain concepts and with scaffolding.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
+  - 2026-12-01, user: wrote the stall logic (DELAY counter, WAIT, halt) and fixed it through three review rounds; decided the DELAY timing and the assembler rule. Claude reviewed it, explained the bugs (missing arrival-cycle stall, halt restarting the count, stuck active flag), and wrote the first testbench `test/stall/tb_stall.v`, which the user then edited.
   - 2026-11-29, user: widened the JMP/CALL address to `[7:0]` in the sheet; chose loader pins and readback.
   - 2026-11-30, user: wrote the top level `project.v` sections 1-3 (module header, pin names, all wire declarations, the six module instantiations, write-data mux, jump-target mux). Claude guided section by section (port tables, an ALU instantiation as the worked example, the `case` form of the write-data mux and the `in_data` IN_P line) and reviewed it, catching a mis-ordered write-data mux and a duplicate `jmp_addr`.
   - 2026-11-30, Claude: wrote the column H "Details" text for the ISA sheet; the user pasted it in. Recorded the selectable debug view as decided in these notes.
