@@ -112,7 +112,30 @@ module tt_um_bruhmastir_flexpio (
 	// Helper wires and logic
 	// ============================================================================================================
 	// ============================================================================================================
-	wire [7:0] in_data = uio_in & rd_data1;   // TODO serial unit: IN_S result
+
+		// ------------------------------------------------------------------------------------------------------------
+	// Input synchronization: the uio pins are asynchronous to clk, so we need to synchronize them before using them in the core.
+	// ------------------------------------------------------------------------------------------------------------
+    reg [7:0] uio_sync1, uio_sync2;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            uio_sync1 <= 8'h00;
+            uio_sync2 <= 8'h00;
+        end else begin
+            uio_sync1 <= uio_in;
+            uio_sync2 <= uio_sync1;
+        end
+    end
+
+	// Its helpers
+	wire pin_update = is_out && !is_out_s; // OUT_I or OUT_P instructions update the pin driver, OUT_S doesn't
+	wire [7:0] out_mask = is_out_i ? immediate : rd_data2; // OUT_I: mask from immediate, OUT_P: mask from reg 2 [4:2]
+	wire [7:0] out_value = is_out_i ? {8{out_val}} : rd_data1; // OUT_I: value from out_val, OUT_P: value from reg 1 [7:5]
+	wire [7:0] pin_out;
+	wire [7:0] pin_oe; // These are the outputs from the pin
+
+
+	wire [7:0] in_data = uio_sync2 & rd_data1;   // TODO serial unit: IN_S result
 	
 	reg [7:0] wr_data;
 	always @(*) begin
@@ -155,9 +178,12 @@ module tt_um_bruhmastir_flexpio (
 	// wire delay_stall = is_delay && !(delay_active && delay_cnt == 11'd0);
 	wire delay_stall = is_delay && (delay_active ? (delay_cnt != 11'd0)
 	                                             : (delay_count != 11'd0));
-	wire wait_stall = is_wait && ((uio_in & rd_data2) != (rd_data1 & rd_data2));
+	wire wait_stall = is_wait && ((uio_sync2 & rd_data2) != (rd_data1 & rd_data2));
 
 	wire waiting = wait_stall || delay_stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
+
+	wire wr_en_exec   = wr_en      && !halt; // Only write to the register file if not halted
+	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
 
 
 	// ============================================================================================================
@@ -216,7 +242,7 @@ module tt_um_bruhmastir_flexpio (
 	register_file u_reg_file (
 		.clk(clk),
 		.rst_n(rst_n),
-		.wr_en(wr_en),
+		.wr_en(wr_en_exec),
 		.wr_addr(wr_addr),
 		.wr_data(wr_data),
 		.rd_addr1(rd_addr1),
@@ -262,16 +288,31 @@ module tt_um_bruhmastir_flexpio (
 		.instr(instr)
 	);
 
+	// Pin driver instantiation
+	pin_driver u_pin_driver (
+		.clk(clk),
+		.rst_n(rst_n),
+		.update(pin_upd_exec),
+		.mask(out_mask),
+		.value(out_value),
+		.mode(out_mode),
+		.alt_sel(8'd0), // No alternate source for now
+		.alt_out(8'd0),
+		.alt_oe(8'd0),
+		.pin_out(pin_out),
+		.pin_oe(pin_oe)
+	);
+
 
 
 
 
 	// All output pins must be assigned. If not used, assign to 0.
 	assign uo_out  = 0;
-	assign uio_out = 0;
-	assign uio_oe  = 0;
+	assign uio_out = pin_out;
+	assign uio_oe  = halt ? 8'd0 : pin_oe; // If halted, force all pins to input (high-Z)
 
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, halt, strobe, resume, dbg_sel, dbg_reg, 1'b0};
+	wire _unused = &{ena, strobe, resume, dbg_sel, dbg_reg, 1'b0};
 
 endmodule
