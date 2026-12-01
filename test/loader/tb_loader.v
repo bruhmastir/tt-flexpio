@@ -56,85 +56,7 @@ module tb_loader;
 		prog_b[0] = 16'h1234; prog_b[1] = 16'hABCD; prog_b[2] = 16'hBEEF;
 	end
 
-	// ------------------------------------------------------------------------------------------
-	// Host-side helper tasks
-	// ------------------------------------------------------------------------------------------
-	// Wait n clocks, then move 1 ns past the edge so input changes never race the clock
-	task wait_clks(input integer n);
-		begin
-			repeat (n) @(posedge clk);
-			#1;
-		end
-	endtask
-
-	// Inputs pass through 2 sync flops + 1 edge-detect flop, so give every change 4 clocks to land
-	localparam integer SETTLE = 4;
-
-	task set_halt(input v);   begin ui_in[7] = v; wait_clks(SETTLE); end endtask
-	task set_load(input v);   begin ui_in[4] = v; wait_clks(SETTLE); end endtask
-	task set_resume(input v); begin ui_in[5] = v; end endtask   // only sampled when HALT falls
-
-	// Present a byte on uio_in and toggle STROBE once
-	task send_byte(input [7:0] b);
-		begin
-			uio_in   = b;
-			ui_in[6] = ~ui_in[6];
-			wait_clks(SETTLE);
-		end
-	endtask
-
-	task send_word(input [15:0] w);
-		begin
-			send_byte(w[15:8]);
-			send_byte(w[7:0]);
-		end
-	endtask
-
-	// uo_out already shows the CURRENT byte; sample it, then toggle STROBE to step to the next one
-	task read_byte(output [7:0] b);
-		begin
-			b        = uo_out;
-			ui_in[6] = ~ui_in[6];
-			wait_clks(SETTLE);
-		end
-	endtask
-
-	task read_word(output [15:0] w);
-		reg [7:0] hi, lo;
-		begin
-			read_byte(hi);
-			read_byte(lo);
-			w = {hi, lo};
-		end
-	endtask
-
-	// ------------------------------------------------------------------------------------------
-	// Checking
-	// ------------------------------------------------------------------------------------------
-	integer errors = 0;
-	integer checks = 0;
-
-	task check16(input [8*48-1:0] name, input [15:0] got, input [15:0] expected);
-		begin
-			checks = checks + 1;
-			if (got === expected) $display("PASS  %0s: %h", name, got);
-			else begin
-				$display("FAIL  %0s: got %h, expected %h", name, got, expected);
-				errors = errors + 1;
-			end
-		end
-	endtask
-
-	task check_pad(input [8*48-1:0] name, input [7:0] expected);
-		begin
-			checks = checks + 1;
-			if (pad === expected) $display("PASS  %0s: pad=%b", name, pad);
-			else begin
-				$display("FAIL  %0s: pad=%b, expected %b", name, pad, expected);
-				errors = errors + 1;
-			end
-		end
-	endtask
+	`include "host_tasks.vh"
 
 	// ------------------------------------------------------------------------------------------
 	// Test sequence
@@ -223,9 +145,7 @@ module tb_loader;
 		wait_clks(1000);
 		check_pad("restarted: DELAY done again", 8'bzzzz1010);
 
-		$display("--- %0d checks, %0d failed", checks, errors);
-		if (errors == 0) $display("ALL PASS");
-		else             $display("%0d CHECK(S) FAILED", errors);
+		summary;
 		$finish;
 	end
 

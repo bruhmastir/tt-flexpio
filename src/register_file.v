@@ -16,7 +16,11 @@ module register_file (
 
     // Third read port: JMPA/JMPB read the jump-target register alongside reg1 and reg2
     input wire [2:0] rd_addr3,
-    output wire [7:0] rd_data3
+    output wire [7:0] rd_data3,
+
+    // Debug read port
+    input wire [2:0] rd_addr_dbg,
+    output wire [7:0] rd_data_dbg
 );
 
     // 8 registers, each 8 bits wide
@@ -34,9 +38,10 @@ module register_file (
         end
     end
 
-    // Combinational read (R0 always reads as 0 for safety/convenience if desired, or standard read)
+    // Combinational read (R0 always reads as 0 for safety and convenience)
     assign rd_data1 = (rd_addr1 == 3'd0) ? 8'd0 : regs[rd_addr1];
     assign rd_data2 = (rd_addr2 == 3'd0) ? 8'd0 : regs[rd_addr2];
     assign rd_data3 = (rd_addr3 == 3'd0) ? 8'd0 : regs[rd_addr3];
+    assign rd_data_dbg = (rd_addr_dbg == 3'd0) ? 8'd0 : regs[rd_addr_dbg];
 
 endmodule

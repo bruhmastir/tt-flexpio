@@ -141,7 +141,9 @@ module tt_um_bruhmastir_flexpio (
 	wire strobe_edge =  ui_in_sync2[6] ^  ui_in_prev[6]; // Both edges (safe)
 
 	wire resume      = ui_in_sync2[5];
-	wire pc_restart = halt_fall && !resume;
+	wire pc_restart  = halt_fall && !resume;
+
+	wire [2:0] stack_depth;
 
 	wire load        = ui_in_sync2[4];
 	wire load_rise   =  ui_in_sync2[4] & ~ui_in_prev[4]; // Rising edge
@@ -180,7 +182,7 @@ module tt_um_bruhmastir_flexpio (
 	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
 
 	// Helper for the stall unit
-	wire stall;
+	wire stall, delay_stall, wait_stall; // Stall signals from the stall unit
 
 	wire waiting = stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
 
@@ -189,6 +191,23 @@ module tt_um_bruhmastir_flexpio (
 
 	// Instruction memory
 	wire [ADDR_W-1:0] imem_raddr = halt ? load_addr : pc;
+
+
+	// ------------------------------------------------------------------------------------------------------------
+	// Debug views
+	// ------------------------------------------------------------------------------------------------------------
+	wire [7:0] dbg_reg_data;
+	wire [7:0] core_status_view = {delay_stall, wait_stall, 1'b0, stack_depth, 2'b00};
+
+	reg [7:0] dbg_view;
+	always @(*) begin
+		case (dbg_sel)
+			2'b00:  dbg_view = {stall, pc[6:0]}; // Stall flag and PC, assumes ADDR_W=7. Otherwise debug view truncates PC to 7 bits
+			2'b01:  dbg_view = dbg_reg_data; // Register file data
+			2'b10:  dbg_view = uio_sync2; // Synchronized input pins as the core sees them
+			default:  dbg_view = core_status_view; // Core status view
+		endcase
+	end
 
 
 	// ============================================================================================================
@@ -255,7 +274,9 @@ module tt_um_bruhmastir_flexpio (
 		.rd_addr3(rd_addr3),
 		.rd_data1(rd_data1),
 		.rd_data2(rd_data2),
-		.rd_data3(rd_data3)
+		.rd_data3(rd_data3),
+		.rd_addr_dbg(dbg_reg),
+		.rd_data_dbg(dbg_reg_data)
 	);
 
 	// Jump unit instantiation
@@ -282,6 +303,7 @@ module tt_um_bruhmastir_flexpio (
 		.cond_take(cond_take),
 		.jmp_addr(jmp_addr),
 		.pc(pc),
+		.stack_depth(stack_depth),
 		.clk_counter(), // Not used in this top-level module
 		.restart(pc_restart)
 	);
@@ -342,7 +364,9 @@ module tt_um_bruhmastir_flexpio (
 		.pattern(rd_data1),
 		.mask(rd_data2),
 		.restart(pc_restart),
-		.stall(stall)
+		.stall(stall),
+		.delay_stall(delay_stall),
+		.wait_stall(wait_stall)
 	);
 
 
@@ -350,11 +374,11 @@ module tt_um_bruhmastir_flexpio (
 
 
 	// All output pins must be assigned. If not used, assign to 0.
-	assign uo_out = halt ? readback_byte : 8'd0;
+	assign uo_out = halt ? readback_byte : dbg_view;
 	assign uio_out = pin_out;
 	assign uio_oe  = halt ? 8'd0 : pin_oe; // If halted, force all pins to input (high-Z)
 
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, dbg_sel, dbg_reg, 1'b0};
+	wire _unused = &{ena, 1'b0};
 
 endmodule

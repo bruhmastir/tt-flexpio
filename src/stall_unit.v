@@ -11,7 +11,9 @@ module stall_unit (
 	input  wire [7:0] pattern,
 	input  wire [7:0] mask,
 	input  wire restart,
-	output wire stall
+	output wire stall,
+	output wire delay_stall,
+	output wire wait_stall
 );
 
 	// Internal signals
@@ -45,11 +47,11 @@ module stall_unit (
 	end
 
 	// Stall while a DELAY is on the decoder, except on the cycle its count has run out
-	wire delay_stall = is_delay && (delay_active ? (delay_cnt != 11'd0)
+	assign delay_stall = is_delay && (delay_active ? (delay_cnt != 11'd0)
 												 : (delay_count != 11'd0));
 	
 	// Stall while a WAIT is on the decoder and the condition is not met
-	wire wait_stall = is_wait && ((pins & mask) != (pattern & mask));
+	assign wait_stall = is_wait && ((pins & mask) != (pattern & mask));
 
 	assign stall = delay_stall || wait_stall;
 endmodule
