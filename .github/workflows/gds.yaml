@@ -1,7 +1,13 @@
 name: gds
 
 on:
+  # Hardening takes about an hour: only run it when the design or its config changes.
+  # Use "Run workflow" in the Actions tab (workflow_dispatch) to start it by hand.
   push:
+    paths:
+      - 'src/**'
+      - 'info.yaml'
+      - '.github/workflows/gds.yaml'
   workflow_dispatch:
 
 jobs:
