@@ -11,5 +11,5 @@ cd "$here/$name"
 iverilog -g2012 -I "$src" -o "tb_$name.vvp" "tb_$name.v" \
 	"$src/project.v" "$src/program_counter.v" "$src/instruction_memory.v" \
 	"$src/instruction_decoder.v" "$src/register_file.v" "$src/alu.v" \
-	"$src/jump_unit.v" "$src/pin_driver.v"
+	"$src/jump_unit.v" "$src/pin_driver.v" "$src/loader.v" "$src/stall_unit.v"
 vvp -n "tb_$name.vvp" | grep -v "Not enough words"

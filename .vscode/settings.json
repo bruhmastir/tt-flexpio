@@ -1,4 +1,8 @@
 {
   "verilog.linting.linter": "verilator",
-  "verilog.formatting.verilogHDL.formatter": "verible-verilog-format"
+  "verilog.formatting.verilogHDL.formatter": "verible-verilog-format",
+  "[verilog]": {
+    "editor.insertSpaces": false,
+    "editor.tabSize": 4
+  }
 }

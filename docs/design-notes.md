@@ -124,6 +124,22 @@ Things the rules require that are easy to forget:
 
 Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 
+### Phase 2 sections (top level `project.v`, added 2026-12-01)
+
+The loader (phase 4) was pulled forward into phase 2 as section 6, because the top level needs its pins and the memory write port anyway.
+
+| # | Section | Status |
+|---|---|---|
+| 1 | Module header and pin names | done 2026-11-30 |
+| 2 | Instantiate the core modules | done 2026-11-30 |
+| 3 | Write-data mux and jump-target mux | done 2026-11-30 |
+| 4 | Stall logic (DELAY, WAIT, halt); `test/stall/` | done 2026-12-01 |
+| 5 | Pins: input synchronizer, `pin_driver`, halt release and gating; `test/pins/` | done 2026-12-01 |
+| 6 | Program loader: control-pin sync, edge detect, loader state, IMEM write port, readback, RESUME | in progress |
+| 7 | Debug view mux on `uo_out` | next |
+
+After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then phase 5 (run the flow to GDS early).
+
 ## Schedule and constraints
 
 - Target about **4 weeks** of work from 2026-11-29. The user has exams almost every week of December. Move fast, but this is a learning project.
@@ -147,15 +163,58 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
   - 2026-11-29, Claude: added the third read port to `register_file.v`.
   - 2026-11-29, Claude: `src/flexpio_isa.vh`, the decoder refactor to per-opcode flags, `info.yaml` tiles, and this notes doc. Design guidance: decoder style, toggle mode, jump unit, loader, area.
 
-## Program loader (proposed 2026-11-29)
+## Program loader (protocol decided 2026-12-01)
 
-- `ui_in[7]` = **LOAD/HALT**. While high, the core is halted and the PC is held.
-- The host writes bytes on `uio[7:0]` (bidirectional pins, set to input in this mode). Each instruction is two bytes: `[15:8]`, then `[7:0]`.
-- **Strobe:** use a dedicated `ui_in` pin (for example `ui_in[6]`) that the host toggles for each byte, rather than "one byte every clock". The RP2350 can't reliably present a new byte on every 60 MHz clock. The core synchronises the strobe and acts on its edge.
-- The write address auto-increments and resets to 0 when LOAD goes high.
-- **Readback:** while halted, stream the instruction memory back out on `uo_out[7:0]`, two bytes per word, using the same strobe. This verifies the load.
-- When LOAD goes low, the core starts at PC 0.
-- Agreed 2026-11-29: 1 halt pin, 1 strobe pin, readback on `uo_out`. While halted, all `uio_oe = 0`, so the `uio` pins are inputs and only the host drives them; the core drives nothing. (The user first suggested "uio locked high"; that would fight the host's data, so the safe state is released.)
+Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (shared: debug-select bit while running, LOAD while halted). Program bytes arrive on `uio_in[7:0]`; readback goes out on `uo_out[7:0]`. HALT, STROBE and LOAD are synchronised (2 flops) before use.
+
+- **HALT = 1:** everything stops (PC held, no register writes, no pin updates); all `uio_oe = 0` so only the host drives `uio`.
+- **STROBE:** the host toggles it once per byte; both edges count.
+- **Write (HALT = 1, LOAD = 1).** When LOAD rises, the loader expects an **address byte first**: the first strobed byte is the start address (top bit ignored while `ADDR_W = 7`). After that, bytes come in pairs, `[15:8]` then `[7:0]`; each pair is written to the current address, which then increments.
+- **Readback (HALT = 1, LOAD falls to 0).** The address goes back to the start address of the last write, so strobing reads back exactly what was written: `uo_out` shows `[15:8]`, then `[7:0]`, one byte per strobe. Nothing is written while LOAD = 0.
+- **Leaving halt (HALT falls):** RESUME = 1 continues from the PC where the core was halted; RESUME = 0 starts from address 0.
+- Typical sequence: HALT=1, LOAD=1, strobe address byte + instruction bytes, LOAD=0, strobe to read back and compare, HALT=0.
+- **No read protection, on purpose.** Whoever can read the memory can also write it and drive every pin, so hiding it protects nothing; readback is a debug and verification feature. (User question 2026-12-01.)
+- History: first proposed with a single HALT/LOAD pin and the address always starting at 0. The user then asked how readback avoids overwriting; options were a read-only pin vs. verify-by-reloading; the user proposed a separate LOAD pin (2026-12-01), and that the first byte sets the start address.
+
+### `loader.v` spec (phase 2 section 6, 2026-12-01)
+
+**Ports**
+
+| Dir | Name | Width | Meaning |
+|---|---|---|---|
+| in | `clk`, `rst_n` | 1 | |
+| in | `halt`, `load` | 1 | synced levels (`ui_in_sync2[7]`, `[4]`) |
+| in | `halt_rise`, `load_rise`, `load_fall`, `strobe_edge` | 1 | one-cycle pulses from the top level |
+| in | `data_in` | 8 | `uio_sync2`: the byte the host presents |
+| in | `instr` | 16 | IMEM read data (the word at `load_addr` while halted) |
+| out | `imem_we` | 1 | write enable, high for one cycle |
+| out | `imem_waddr` | `ADDR_W` | = `load_addr` |
+| out | `imem_wdata` | 16 | = `{hi_byte, data_in}` |
+| out | `load_addr` | `ADDR_W` | also the IMEM read address while halted (mux in top level) |
+| out | `readback_byte` | 8 | `instr[15:8]` in state 1, `instr[7:0]` in state 2 |
+
+**Registers:** `load_addr`, `start_addr` (`ADDR_W` each), `hi_byte` (8), `byte_state` (2): 0 = expect address byte, 1 = expect/show high byte, 2 = expect/show low byte.
+
+`strobe = strobe_edge && halt` (strobes while running are ignored).
+
+**Events, highest priority first (one `if / else if` chain):**
+
+| # | When | Then |
+|---|---|---|
+| 1 | `halt_rise` | `load` = 1: state 0. `load` = 0: state 1, `load_addr <= start_addr`. |
+| 2 | `load_rise` | if `strobe` in the same cycle: take `data_in` as the address (`load_addr`, `start_addr`), state 1; else state 0. |
+| 3 | `load_fall` | `load_addr <= start_addr`; if `strobe` in the same cycle: state 2 (that strobe showed the high byte); else state 1. |
+| 4 | `strobe`, `load` = 1, state 0 | `load_addr <= data_in[ADDR_W-1:0]`, `start_addr <=` same, state 1 |
+| 5 | `strobe`, `load` = 1, state 1 | `hi_byte <= data_in`, state 2 |
+| 6 | `strobe`, `load` = 1, state 2 | (write happens via `imem_we`), `load_addr + 1`, state 1 |
+| 7 | `strobe`, `load` = 0, state 1 | state 2 |
+| 8 | `strobe`, `load` = 0, state 2 | `load_addr + 1`, state 1 |
+
+**Combinational:** `imem_we = strobe && load && byte_state == 2 && !load_rise && !load_fall && !halt_rise` (no write on a cycle where a higher-priority row ran).
+
+**Reset:** everything 0 (state 0).
+
+**Not the loader's job (top level):** synchronizers and edges, IMEM read-address mux (`halt ? load_addr : pc`), `uo_out` (readback when halted), RESUME / PC restart.
 
 ## Pinout (phase 2, agreed 2026-11-29)
 
@@ -164,12 +223,13 @@ Run phase 5 as soon as phase 2 compiles; don't leave it to the end.
 | `ui_in[7]` | HALT/LOAD = 0 | HALT/LOAD = 1 |
 | `ui_in[6]` | ignored | STROBE: the host toggles it once per byte |
 | `ui_in[5]` | RESUME (see below) | — |
-| `ui_in[4:0]` | debug view select: `[4:3]` view, `[2:0]` register number | spare |
-| `uio[7:0]` | the core's 8 GPIO pins (`pin_driver`) | inputs: program bytes |
+| `ui_in[4]` | debug view select (bit 1 of the view) | **LOAD**: 1 = write, 0 = readback |
+| `ui_in[3:0]` | debug view select: `[3]` view bit 0, `[2:0]` register number | unused |
+| `uio[7:0]` | the core's 8 GPIO pins (`pin_driver`) | inputs: address byte, then program bytes |
 | `uo_out[7:0]` | **debug view** (selected by `ui_in[4:0]`) | readback, one byte per strobe |
 
 - **Why the debug view matters:** gate-level simulation runs on the synthesized netlist, where internal signal names are gone. The pins are the only reliable way to observe the core there. It also helps cocotb tests and demos.
-- **Loader address:** resets to 0 every time HALT rises.
+- **Loader address:** set by the first byte after LOAD rises; readback restarts from that address when LOAD falls (see Program loader).
 - **PC after HALT falls:** `ui_in[5]` RESUME (**decided 2026-11-29**). 0 = restart at address 0 (default); 1 = continue from where it was halted. That gives pause/resume and single-stepping for debugging.
 - **Debug view select (decided 2026-11-30):** `ui_in[4:3]` picks what `uo_out` shows while running:
 

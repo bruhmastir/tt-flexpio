@@ -20,13 +20,6 @@ module tt_um_bruhmastir_flexpio (
 	// Set up the size of IMem to pass to the rest of the project
 	localparam ADDR_W = 7;
 
-	// Name the control input pins as needed
-	wire halt = ui_in[7];
-	wire strobe = ui_in[6];
-	wire resume = ui_in[5];
-	wire [1:0] dbg_sel = ui_in[4:3];
-	wire [2:0] dbg_reg = ui_in[2:0];
-
 
 	// ============================================================================================================
 	// Wires for instantiating components
@@ -113,19 +106,56 @@ module tt_um_bruhmastir_flexpio (
 	// ============================================================================================================
 	// ============================================================================================================
 
-		// ------------------------------------------------------------------------------------------------------------
-	// Input synchronization: the uio pins are asynchronous to clk, so we need to synchronize them before using them in the core.
 	// ------------------------------------------------------------------------------------------------------------
-    reg [7:0] uio_sync1, uio_sync2;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            uio_sync1 <= 8'h00;
-            uio_sync2 <= 8'h00;
-        end else begin
-            uio_sync1 <= uio_in;
-            uio_sync2 <= uio_sync1;
-        end
-    end
+	// Input synchronization: the uio_in and ui_in pins are asynchronous to clk, so we need to synchronize them before using them in the core.
+	// ------------------------------------------------------------------------------------------------------------
+	
+	// Synchronizer and edge-detection registers
+	reg [7:0] uio_sync1, uio_sync2;
+	reg [7:0] ui_in_sync1, ui_in_sync2, ui_in_prev;
+
+	// Synchronize inputs to clk domain and capture previous state for edge detection
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			uio_sync1   <= 8'd0;
+			uio_sync2   <= 8'd0;
+			ui_in_sync1 <= 8'd0;
+			ui_in_sync2 <= 8'd0;
+			ui_in_prev  <= 8'd0;
+		end else begin
+			uio_sync1   <= uio_in;
+			uio_sync2   <= uio_sync1;
+
+			ui_in_sync1 <= ui_in;
+			ui_in_sync2 <= ui_in_sync1;
+			ui_in_prev  <= ui_in_sync2;
+		end
+	end
+
+	// Individual control signals and safe edge detectors, mainly used by the loader module
+	wire halt        = ui_in_sync2[7];
+	wire halt_rise   =  ui_in_sync2[7] & ~ui_in_prev[7]; // Rising edge
+	wire halt_fall   = ~ui_in_sync2[7] &  ui_in_prev[7]; // Falling edge
+
+	wire strobe      = ui_in_sync2[6];
+	wire strobe_edge =  ui_in_sync2[6] ^  ui_in_prev[6]; // Both edges (safe)
+
+	wire resume      = ui_in_sync2[5];
+	wire pc_restart = halt_fall && !resume;
+
+	wire load        = ui_in_sync2[4];
+	wire load_rise   =  ui_in_sync2[4] & ~ui_in_prev[4]; // Rising edge
+	wire load_fall   = ~ui_in_sync2[4] &  ui_in_prev[4]; // Falling edge
+
+	wire [1:0] dbg_sel = ui_in_sync2[4:3];
+	wire [2:0] dbg_reg = ui_in_sync2[2:0];
+
+	// lOader outputs
+	wire imem_we;
+	wire [ADDR_W-1:0] imem_waddr, load_addr;
+	wire [15:0] imem_wdata;
+	wire [7:0] readback_byte;
+
 
 	// Its helpers
 	wire pin_update = is_out && !is_out_s; // OUT_I or OUT_P instructions update the pin driver, OUT_S doesn't
@@ -149,41 +179,16 @@ module tt_um_bruhmastir_flexpio (
 
 	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
 
-	// For stall logic
-	reg [10:0] delay_cnt;
-	reg delay_active;
-	always @(posedge clk or negedge rst_n) begin
-		if (!rst_n) begin
-			delay_cnt <= 11'd0;
-			delay_active <= 1'b0;
-		end else begin
-			if (is_delay) begin
-				if (!delay_active) begin
-					if (delay_count != 11'd0) begin      // K=0 is a NOP: don't start anything
-						delay_cnt    <= delay_count - 1'b1;
-						delay_active <= 1'b1;
-					end
-				end else if (!halt) begin           // not paused: count down
-					if (delay_cnt != 11'd0)
-						delay_cnt <= delay_cnt - 1'b1;
-					else
-						delay_active <= 1'b0;       // finished
-				end
-			end else begin
-				delay_active <= 1'b0;               // not a DELAY instruction, so not active
-			end
-		end
-	end
-	// Stall while a DELAY is on the decoder, except on the cycle its count has run out
-	// wire delay_stall = is_delay && !(delay_active && delay_cnt == 11'd0);
-	wire delay_stall = is_delay && (delay_active ? (delay_cnt != 11'd0)
-	                                             : (delay_count != 11'd0));
-	wire wait_stall = is_wait && ((uio_sync2 & rd_data2) != (rd_data1 & rd_data2));
+	// Helper for the stall unit
+	wire stall;
 
-	wire waiting = wait_stall || delay_stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
+	wire waiting = stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
 
 	wire wr_en_exec   = wr_en      && !halt; // Only write to the register file if not halted
 	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
+
+	// Instruction memory
+	wire [ADDR_W-1:0] imem_raddr = halt ? load_addr : pc;
 
 
 	// ============================================================================================================
@@ -277,14 +282,19 @@ module tt_um_bruhmastir_flexpio (
 		.cond_take(cond_take),
 		.jmp_addr(jmp_addr),
 		.pc(pc),
-		.clk_counter() // Not used in this top-level module
+		.clk_counter(), // Not used in this top-level module
+		.restart(pc_restart)
 	);
 
 	// Instruction memory instantiation
 	instruction_memory #(
 		.ADDR_W(ADDR_W)
 	) u_instr_mem (
-		.addr(pc),
+		.clk(clk),
+		.waddr(imem_waddr),
+		.wdata(imem_wdata),
+		.we(imem_we),
+		.addr(imem_raddr),
 		.instr(instr)
 	);
 
@@ -303,16 +313,48 @@ module tt_um_bruhmastir_flexpio (
 		.pin_oe(pin_oe)
 	);
 
+	loader #(.ADDR_W(ADDR_W)) u_loader (
+		.clk(clk),
+		.rst_n(rst_n),
+		.halt(halt),
+		.halt_rise(halt_rise),
+		.load(load),
+		.load_rise(load_rise),
+		.load_fall(load_fall),
+		.strobe_edge(strobe_edge),
+		.data_in(uio_sync2),
+		.instr(instr),
+		.imem_we(imem_we),
+		.imem_waddr(imem_waddr),
+		.imem_wdata(imem_wdata),
+		.load_addr(load_addr),
+		.readback_byte(readback_byte)
+	);
+
+	stall_unit u_stall (
+		.clk(clk),
+		.rst_n(rst_n),
+		.halt(halt),
+		.is_delay(is_delay),
+		.is_wait(is_wait),
+		.delay_count(delay_count),
+		.pins(uio_sync2),
+		.pattern(rd_data1),
+		.mask(rd_data2),
+		.restart(pc_restart),
+		.stall(stall)
+	);
+
 
 
 
 
 	// All output pins must be assigned. If not used, assign to 0.
-	assign uo_out  = 0;
+	assign uo_out = halt ? readback_byte : 8'd0;
 	assign uio_out = pin_out;
 	assign uio_oe  = halt ? 8'd0 : pin_oe; // If halted, force all pins to input (high-Z)
 
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, strobe, resume, dbg_sel, dbg_reg, 1'b0};
+	wire _unused = &{ena, dbg_sel, dbg_reg, 1'b0};
 
 endmodule
