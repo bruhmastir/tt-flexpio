@@ -16,6 +16,8 @@ PROJECT_SOURCES += instruction_decoder.v
 PROJECT_SOURCES += alu.v
 PROJECT_SOURCES += jump_unit.v
 PROJECT_SOURCES += pin_driver.v
+PROJECT_SOURCES += loader.v
+PROJECT_SOURCES += stall_unit.v
 
 ifneq ($(GATES),yes)
 

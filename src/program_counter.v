@@ -9,6 +9,7 @@ module program_counter #(
 	input wire ret_en,         // RET: pop return address
 	input wire cond_take,      // JMPA / JMPB taken (from jump_unit)
 	input wire [ADDR_W-1:0] jmp_addr, // Target for JMP / CALL / taken JMPA / JMPB (muxed by top level)
+	input wire restart,        // Restart the PC
 	output reg [ADDR_W-1:0] pc,        // Current instruction address
 	output reg [8:0] clk_counter // For debugging, instead of counting cycles by hand TODO: Remove
 );
@@ -28,8 +29,17 @@ module program_counter #(
 			ret2 <= {ADDR_W{1'b0}};
 			ret3 <= {ADDR_W{1'b0}};
 			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
-		end else begin 
-			if (!waiting) begin
+		end else begin
+			if (restart) begin
+				pc   <= {ADDR_W{1'b0}};        // On restart, start at line 0
+				// Restart = run the program from the top. Clear the return stack and the stall unit
+				// so nothing from the old run leaks in (e.g. a stray RET). Registers and pin states
+				// are kept on purpose (pins don't glitch, registers can carry data across a restart).
+				ret0 <= {ADDR_W{1'b0}};
+				ret1 <= {ADDR_W{1'b0}};
+				ret2 <= {ADDR_W{1'b0}};
+				ret3 <= {ADDR_W{1'b0}};
+			end else if (!waiting) begin
 				if (call_en) begin
 					ret3 <= ret2;
 					ret2 <= ret1;

@@ -23,7 +23,7 @@ module tb_stall;
 	integer cycle = 0;
 	always @(posedge clk) begin
 		$display("cycle %0d  pc=%0d  instr=%h  delay_stall=%b  delay_cnt=%0d  active=%b  halt=%b",
-		         cycle, dut.pc, dut.instr, dut.delay_stall, dut.delay_cnt, dut.delay_active, dut.halt);
+		         cycle, dut.pc, dut.instr, dut.u_stall.delay_stall, dut.u_stall.delay_cnt, dut.u_stall.delay_active, dut.halt);
 		cycle = cycle + 1;
 	end
 
@@ -34,7 +34,7 @@ module tb_stall;
 
 		#12 rst_n = 1;
 
-		wait (dut.is_delay && dut.delay_active);              // the DELAY 3 has arrived
+		wait (dut.is_delay && dut.u_stall.delay_active);              // the DELAY 3 has arrived
 		repeat (2) @(posedge clk);       // let it count down a bit
 		#1 ui_in[7] = 1;                 // HALT
 		repeat (3) @(posedge clk);       // stay halted for 3 cycles
