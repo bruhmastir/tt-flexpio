@@ -567,3 +567,58 @@ async def test_uart_tx(dut):
     h.check("frame period >= 10 bits - 2%", int(min(gaps) >= (10 - UART_TOL) * ideal), 1)
     h.check("frame period <= 10.5 bits", int(max(gaps) <= 10.5 * ideal), 1)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# UART RX: run test/assembling/uart_echo.asm. The host sends bytes on pin 1 at 115200 baud (and at
+# +-2% off), the chip echoes each one on pin 0. Checks the echoed bytes and the last byte in R1.
+# --------------------------------------------------------------------------------------------------
+async def uart_send(h, pin, byte, bit):
+    """Host UART transmitter: start bit, 8 data bits LSB first, stop bit. bit = cycles per bit (float)."""
+    levels = [0] + [(byte >> k) & 1 for k in range(8)] + [1]
+    t = 0.0
+    for lvl in levels:
+        h.set_uio_bit(pin, lvl)
+        t_next = t + bit
+        await h.clks(round(t_next) - round(t))
+        t = t_next
+
+
+async def record_pin(dut, pin, store, stop):
+    """Background recorder: append pin `pin` of the pads every clock until stop[0] is set."""
+    while not stop[0]:
+        await ClockCycles(dut.clk, 1)
+        await Timer(1, unit="ns")
+        oe = str(dut.uio_oe.value)[7 - pin]
+        store.append(str(dut.uio_out.value)[7 - pin] if oe == "1" else "z")
+
+
+@cocotb.test()
+async def test_uart_rx_echo(dut):
+    h = await start(dut)
+    prog = assemble_file("uart_echo.asm")
+    h.set_uio_bit(1, 1)                       # RX line idles high
+    await h.set_halt(1)
+    await h.load(prog)
+    await h.run(V_REG, 1)
+    await h.clks(50)                          # program set-up, TX goes idle high
+
+    ideal = 60e6 / 115200
+    sends = [(0x55, 1.00), (0x00, 1.00), (0xFF, 1.00), (0xA5, 1.00), (0x3C, 1.02), (0xC3, 0.98)]
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record_pin(dut, 0, tx, stop))
+    for byte, speed in sends:
+        dut._log.info(f"--- host sends {byte:02X} at {speed * 100:.0f}% bit length")
+        await uart_send(h, 1, byte, ideal * speed)
+        await h.clks(int(12 * ideal))         # echo frame (10 bits) + margin before the next byte
+    stop[0] = True
+    await rec
+
+    frames = uart_decode(tx)
+    h.check("echoed frames", len(frames), len(sends))
+    for (t, start_bit, data, stop_bit), (byte, speed) in zip(frames, sends):
+        h.check(f"echo of {byte:02X} @ {speed * 100:.0f}%", data, byte)
+        h.check(f"  start bit 0", int(start_bit == "1"), 0)
+        h.check(f"  stop bit 1", int(stop_bit == "1"), 1)
+    h.check("R1 = last byte received", h.uo(), sends[-1][0])
+    h.summary()
