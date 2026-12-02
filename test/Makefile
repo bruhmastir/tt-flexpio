@@ -18,6 +18,7 @@ PROJECT_SOURCES += jump_unit.v
 PROJECT_SOURCES += pin_driver.v
 PROJECT_SOURCES += loader.v
 PROJECT_SOURCES += stall_unit.v
+PROJECT_SOURCES += serial_unit.v
 
 ifneq ($(GATES),yes)
 
