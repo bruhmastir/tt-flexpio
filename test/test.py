@@ -622,3 +622,69 @@ async def test_uart_rx_echo(dut):
         h.check(f"  stop bit 1", int(stop_bit == "1"), 1)
     h.check("R1 = last byte received", h.uo(), sends[-1][0])
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# SPI: run test/assembling/spi_read.asm. The host plays a 3-wire SPI mode 0 slave (pin 0 SIO, pin 1 SCK,
+# pin 2 CS): it reads the command on rising SCK edges, then drives two reply bytes, changing SIO on
+# falling edges. Checks the command, the replies in R2/R3, that the chip never drives SIO while the
+# slave does, the SCK edge count and the CS framing.
+# --------------------------------------------------------------------------------------------------
+SPI_REPLY = [0xC2, 0x28]
+
+
+async def spi_slave(h, reply, log, stop):
+    """3-wire SPI mode 0 slave on the pads. Fills log with: cmd, rising-edge count, contention count."""
+    cmd, rises, contention, prev_sck, prev_cs = 0, 0, 0, "0", "1"
+    out_bits = [(b >> (7 - k)) & 1 for b in reply for k in range(8)]
+    driving, nxt = False, 0
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, sio = h.pad_bit(1), h.pad_bit(2), h.pad_bit(0)
+        if cs == "1":
+            if prev_cs == "0":
+                log["cs_rises"] = log.get("cs_rises", 0) + 1
+            driving = False
+        else:
+            if driving and sio != "z":
+                contention += 1
+            if prev_sck == "0" and sck == "1":
+                rises += 1
+                if rises <= 8:
+                    cmd = (cmd << 1) | (1 if sio == "1" else 0)
+            if prev_sck == "1" and sck == "0" and rises >= 8 and nxt < len(out_bits):
+                driving = True                        # falling edge: put the next reply bit out
+                h.set_uio_bit(0, out_bits[nxt])
+                nxt += 1
+        prev_sck, prev_cs = sck, cs
+    log.update(cmd=cmd, rises=rises, contention=contention)
+
+
+@cocotb.test()
+async def test_spi_read(dut):
+    h = await start(dut)
+    prog = assemble_file("spi_read.asm")
+    await h.set_halt(1)
+    await h.load(prog)
+    log, stop = {}, [False]
+    slave = cocotb.start_soon(spi_slave(h, SPI_REPLY, log, stop))
+    await h.run(V_PC)
+    park = len(prog) - 1
+    await h.wait_for(lambda: h.uo() == park, 2000, "program reaches park")
+    await h.clks(10)
+    stop[0] = True
+    await slave
+
+    h.check("slave received command", log["cmd"], 0x9F)
+    h.check("SCK rising edges = 24", log["rises"], 24)
+    # 1 cycle of overlap is the turnaround: the slave drives on the falling edge that ends the command,
+    # and the chip releases SIO one instruction later (OUT_P ... Z). Without the release it would be ~130.
+    h.check("cycles where chip and slave both drove SIO (turnaround)", log["contention"], 1)
+    h.check("CS went high once at the end", log.get("cs_rises", 0), 1)
+    h.check_pad("idle: CS high, SCK low, SIO low", "zzzzz100")
+    await h.set_view(V_REG, 2)
+    h.check("R2 = reply byte 0", h.uo(), SPI_REPLY[0])
+    await h.set_view(V_REG, 3)
+    h.check("R3 = reply byte 1", h.uo(), SPI_REPLY[1])
+    h.summary()

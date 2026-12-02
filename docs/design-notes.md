@@ -186,6 +186,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-02, user: `src/serial_unit.v` (from the spec; added the 17-bit `mid` overflow guard), `serial_flags` decoder output, `project.v` hookup, `info.yaml` source list. Claude reviewed it (found the decoder still blocking the IN_S register write, and `rx_data` used before its declaration; user fixed both).
   - 2026-12-02, Claude: `test/serial/tb_serial.v` (34 pin-level checks: UART-style TX/RX, SPI mode 0 TX/RX in both bit orders, 5-bit transfers, busy = count x N, N = 0 with a 200-cycle halt mid-bit and RESUME = 1, pads released while halted), `serial_unit.v` added to `test/run.sh`. Shown to fail on four broken copies (sampling at count 0, no done cycle, no MSB alignment, halt not freezing).
   - 2026-12-02, Claude: cocotb port in `test/test.py` (5 tests, pins only, so the TT gate-level test can run them): loader, debug views, halt-does-not-repeat, serial, serial N = 0 with halt. Shown to fail on broken copies. Found that while halted the decoder sees `mem[load_addr]`, not the PC's instruction, so the halt test now points the loader at the ADD; the old `tb_pins.v` halt check did not really exercise the gate.
+  - 2026-12-02, Claude: `test/assembling/spi_read.asm` (3-wire SPI mode 0 master: command 9F, two reply bytes) and `test_spi_read` in `test/test.py` (host plays the slave: command, replies in R2/R3, 24 SCK edges, CS framing, SIO overlap limited to the 1-cycle turnaround). Shown to fail on three broken RTL copies (no clock during IN_S, sampling at count 0, IN_S driving the data pin) and on the program without the SIO release. Also recorded the second hardening run and the tight-timing warning in these notes.
 
 ## Program loader (protocol decided 2026-12-01)
 
@@ -268,6 +269,7 @@ Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (sh
   - `alt_sel`/`alt_oe`: while `active`, the data pin for `OUT_S`, plus pin `target_pin + 1` if the clock flag is set (both `OUT_S` and `IN_S`). Otherwise 0, so the pins fall back to `pin_driver`'s own state.
   - `rx_data`: MSB first → `rx_sh`; LSB first → `rx_sh >> (8 − count)` (right-align).
 - **Known limits (from review):** the data pin shows `pin_driver`'s own level for the setup cycle and the done cycle; harmless for UART (<0.5% of a bit at 115200). SPI **receive** needs about N ≥ 6 (≤ 10 MHz) because `uio_sync2` lags the pad by 2 cycles; SPI transmit works down to N = 2.
+- **4-wire SPI is not possible (found 2026-12-02 while writing the SPI example):** the clock always goes on data pin + 1, so `OUT_S` on MOSI and `IN_S` on a separate MISO pin would clock two different pins. Only 3-wire SPI (one shared SIO pin) works, and full duplex is impossible anyway (one instruction at a time). Possible fix, if timing allows: a separate clock-pin field (e.g. set once by `RATE` or a new instruction). Decision pending; it also touches the tight critical path, see the second hardening run.
 - **Hookup in `project.v`:** `waiting = stall || serial_stall || halt`; `in_data = is_in_s ? rx_data : uio_sync2 & rd_data1`; `wr_en_exec` also needs `&& !serial_stall`; `alt_*` into `pin_driver`; status view bit 5 = `busy`. Decoder: expose `instr[1:0]` as `serial_flags` (same bits as `jump_cond`).
 
 ## Pinout (phase 2, agreed 2026-11-29)
@@ -325,6 +327,20 @@ GDS job passed in 85 min. Precheck was still running; GL test failed (expected, 
 **Power-up note:** the instruction memory has no reset, so after reset the core executes random memory (and may drive `uio` pins) until the host halts it. Either the host must hold HALT high through reset, or the design should start halted. Decision pending.
 
 Layout render: in the `gds_render` artifact of the GDS run (10 MB PNG, not committed).
+
+## Second hardening run (2026-12-02, 16.7 ns clock = 60 MHz, serial unit included)
+
+GDS passed: DRC 0, LVS match, 0 antenna violations, 0 setup/hold violations, utilisation 22.1 %, 2,293 flops, 16.4 mW.
+
+| Corner | Setup slack (reg-to-reg) | Hold slack |
+|---|---|---|
+| fast 1.32 V, -40 C | 8.03 ns (10.15) | 0.108 ns |
+| typical 1.20 V, 25 C | 5.24 ns (6.77) | 0.287 ns |
+| **slow 1.08 V, 125 C** | **0.555 ns (0.907)** | 0.606 ns |
+
+- **WARNING: timing margin is extremely tight.** 0.56 ns is about 3 % of the clock period at the slow corner. Before adding ANY logic (hardware I2C, new opcodes, wider compares, more debug muxing), check what it adds to the critical path, and re-run the GDS flow after every RTL change. Fallback if it breaks: 50 MHz (`CLOCK_PERIOD` 20), which costs UART/SPI rates nothing important (only RATE values change).
+- 9 max-slew warnings in the slow corner, all on one net (driver `_13272_/Y`, about 8 loads, 3.04 ns vs 2.51 ns limit). Not a timing failure; TT precheck does not check slew. Possible fix later: lower `MAX_FANOUT` or let resizer buffer it.
+- 165 max-fanout warnings, all clock-tree leaf buffers (16-18 flops each vs a soft limit of 8). Expected from CTS; ignore.
 
 ## Stretch goals and scalability (2026-11-29)
 
