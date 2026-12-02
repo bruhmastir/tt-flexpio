@@ -34,9 +34,16 @@ module tb_stall;
 
 		#12 rst_n = 1;
 
+		// The core starts halted after reset: pulse HALT once to let it run (program comes from program.hex)
+		repeat (2) @(posedge clk);
+		#1 ui_in[7] = 1'b1;
+		repeat (4) @(posedge clk);
+		#1 ui_in[7] = 1'b0;
+
 		wait (dut.is_delay && dut.u_stall.delay_active);              // the DELAY 3 has arrived
 		repeat (2) @(posedge clk);       // let it count down a bit
-		#1 ui_in[7] = 1;                 // HALT
+		#1 ui_in[5] = 1;                 // RESUME = 1: continue (not restart) after the halt
+		   ui_in[7] = 1;                 // HALT
 		repeat (3) @(posedge clk);       // stay halted for 3 cycles
 		#1 ui_in[7] = 0;                 // release
 

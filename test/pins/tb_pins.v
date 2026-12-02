@@ -48,6 +48,12 @@ module tb_pins;
 
 		#12 rst_n = 1;
 
+		// The core starts halted after reset: pulse HALT once to let it run (program comes from program.hex)
+		repeat (2) @(posedge clk);
+		#1 ui_in[7] = 1'b1;
+		repeat (4) @(posedge clk);
+		#1 ui_in[7] = 1'b0;
+
 		// Lap 1: let ADD R5, R1, R2 run normally, record R5
 		wait (dut.pc == 4);
 		@(posedge clk);
