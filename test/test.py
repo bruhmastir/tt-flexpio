@@ -10,9 +10,22 @@
 #       ui_in[4:3] debug view and ui_in[2:0] register number (while running)
 #       uo_out: debug view while running, readback byte while halted
 
+import os
+import sys
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "assembling"))
+from assembler import assemble  # noqa: E402
+
+ASM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assembling")
+
+
+def assemble_file(name):
+    with open(os.path.join(ASM_DIR, name)) as f:
+        return assemble(f.read())
 
 SETTLE = 4  # inputs pass 2 sync flops + 1 edge flop: give every change 4 clocks to land
 
@@ -480,4 +493,77 @@ async def test_serial_slow_halt(dut):
     h.check("busy cycles = 65536 + 200 halted", h.cyc - t_rise, 65536 + 200, 20)
     await h.clks(1)
     h.check("pin 0 back to OUT_I level 0", int(h.pad_bit(0) == "1"), 0)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# UART TX: run test/assembling/test_program.asm (115200 baud 8N1 at 60 MHz, sends 'H' forever on pin 0)
+# and decode pin 0 the way a real UART receiver would. Times are in clock cycles (60 MHz on the chip).
+# --------------------------------------------------------------------------------------------------
+UART_BIT = 521          # 60 MHz / 115200 = 520.8 clocks per bit
+UART_TOL = 0.02         # a UART link tolerates about 2% total timing error; we demand it per edge
+
+
+async def uart_capture(h, pin, nbits_total):
+    """Record the pin level every clock for nbits_total bit periods after the first start bit.
+    Returns (levels list starting at the start-bit falling edge)."""
+    await h.wait_for(lambda: h.pad_bit(pin) == "1", 5000, "TX idle high")
+    await h.wait_for(lambda: h.pad_bit(pin) == "0", 5000, "first start bit")
+    levels = []
+    for _ in range(nbits_total * UART_BIT):
+        levels.append(h.pad_bit(pin))
+        await h.clks(1)
+    return levels
+
+
+def uart_decode(levels, bit=UART_BIT):
+    """Software UART receiver: start bit at a falling edge, sample each bit in its middle."""
+    frames, t = [], 0
+    while True:
+        while t < len(levels) and levels[t] != "0":          # find the next start bit
+            t += 1
+        if t + 10 * bit > len(levels):
+            return frames
+        mid = lambda k: levels[t + int((k + 0.5) * bit)]
+        start = mid(0)
+        data = sum((1 << k) for k in range(8) if mid(k + 1) == "1")
+        stop = mid(9)
+        frames.append((t, start, data, stop))
+        t += int(9.5 * bit)                                   # resume search from the middle of the stop bit
+
+
+@cocotb.test()
+async def test_uart_tx(dut):
+    h = await start(dut)
+    prog = assemble_file("test_program.asm")
+    await h.set_halt(1)
+    await h.load(prog)
+    await h.run(V_PC)
+
+    n_frames = 4
+    levels = await uart_capture(h, 0, n_frames * 10 + 5)
+    frames = uart_decode(levels)
+    h.check("frames decoded", len(frames), n_frames)
+    for i, (t, start_bit, data, stop_bit) in enumerate(frames[:n_frames]):
+        h.check(f"frame {i}: start bit 0", int(start_bit == "1"), 0)
+        h.check(f"frame {i}: data = 'H'", data, 0x48)
+        h.check(f"frame {i}: stop bit 1", int(stop_bit == "1"), 1)
+
+    # Bit timing: every edge inside a frame must sit within 2% of a bit of where an ideal
+    # 115200-baud transmitter would put it (measured from that frame's start edge).
+    ideal = 60e6 / 115200
+    worst = 0.0
+    for t0, *_ in frames[:n_frames]:
+        for t in range(t0 + 1, min(t0 + 10 * UART_BIT, len(levels))):
+            if levels[t] != levels[t - 1]:
+                pos = (t - t0) / ideal
+                worst = max(worst, abs(pos - round(pos)))
+    dut._log.info(f"worst edge error inside a frame: {worst * 100:.2f}% of a bit")
+    h.check("edge timing within 2% of a bit", int(worst <= UART_TOL), 1)
+
+    # Frame period: 10 bits; the stop bit may be a little longer (that only adds idle time)
+    gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
+    dut._log.info(f"frame periods: {gaps} cycles (ideal 10 bits = {10 * ideal:.0f})")
+    h.check("frame period >= 10 bits - 2%", int(min(gaps) >= (10 - UART_TOL) * ideal), 1)
+    h.check("frame period <= 10.5 bits", int(max(gaps) <= 10.5 * ideal), 1)
     h.summary()
