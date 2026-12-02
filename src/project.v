@@ -425,8 +425,22 @@ module tt_um_bruhmastir_flexpio (
 		else        uo_out_r <= halt ? readback_byte : dbg_view;
 	end
 	assign uo_out = uo_out_r;
-	assign uio_out = pin_out;
-	assign uio_oe  = halt ? 8'd0 : pin_oe; // If halted, force all pins to input (high-Z)
+
+	// UIO outputs as flip-flops to help with timing issues
+	reg [7:0] uio_out_r, uio_oe_r;
+
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			uio_out_r <= 8'd0;
+			uio_oe_r  <= 8'd0;
+		end else begin
+			uio_out_r <= pin_out;
+			uio_oe_r <= halt ? 8'd0 : pin_oe;
+		end
+	end
+
+	assign uio_out = uio_out_r;
+	assign uio_oe = uio_oe_r;
 
 	// List all unused inputs to prevent warnings
 	wire _unused = &{ena, 1'b0};
