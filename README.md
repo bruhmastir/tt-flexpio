@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs a short program that drives and samples its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> Status (2026-12-02): the core, program loader, debug view and hardware serial unit are done and verified in simulation, and the design hardens to GDS. The assembler covers the full ISA. Next: UART, SPI and I2C programs with tests, then gate-level verification and the write-up.
+> Status (2026-12-02): the core, program loader, debug view and hardware serial unit are done. UART, SPI (4-wire and 3-wire) and I2C example programs each run in a pin-level cocotb test. The design hardens to GDS at 60 MHz, with a slim timing margin (see Hardening). Next: gate-level results, timing work, the write-up.
 
 ## At a glance
 
@@ -47,7 +47,7 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
 
 Every instruction takes one clock unless it stalls (`DELAY`, `WAIT`, serial transfers, or the HALT pin). All inputs from outside the chip pass through two-flop synchronisers.
 
-**Serial unit.** `RATE` sets the bit period N. `OUT_S` shifts a register out on one pin, one bit every N clocks; `IN_S` samples one pin in the middle of each bit period and shifts the bits into a register. Flag `[0]` picks LSB first (UART) or MSB first (SPI, I2C); flag `[1]` also drives an SPI mode-0 clock on the next pin (low for the first half of each bit, high for the second). A transfer of `count` bits takes `count x N + 2` cycles, and the core waits until it is done. While it runs, the unit drives its pins through the pin driver's override path; afterwards the pins return to their `OUT_P` / `OUT_I` state.
+**Serial unit.** `RATE` sets the bit period N. `OUT_S` shifts a register out on one pin, one bit every N clocks; `IN_S` samples one pin in the middle of each bit period and shifts the bits into a register. Flag `[0]` picks LSB first (UART) or MSB first (SPI, I2C); flag `[1]` also drives an SPI mode-0 clock (low for the first half of each bit, high for the second): `OUT_S` puts it on the pin above the data pin and `IN_S` on the pin below, so MOSI = p, SCK = p+1 and MISO = p+2 share one clock. A transfer of `count` bits takes `count x N + 2` cycles, and the core waits until it is done. While it runs, the unit drives its pins through the pin driver's override path; afterwards the pins return to their `OUT_P` / `OUT_I` state.
 
 ## Pinout
 
@@ -130,6 +130,17 @@ loop:   OUT_I 0, 0x01           ; start bit
         JMP   loop
 ```
 
+More examples, each run by a cocotb test:
+
+| Program | Protocol | Pins |
+|---|---|---|
+| [`uart_echo.asm`](test/assembling/uart_echo.asm) | UART RX + TX echo, 115200 8N1 | 0 TX, 1 RX |
+| [`spi_4wire.asm`](test/assembling/spi_4wire.asm) | SPI mode 0 master, 7.5 MHz: command, then 2 reply bytes | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
+| [`spi_read.asm`](test/assembling/spi_read.asm) | 3-wire SPI (one SIO line wired to pins 0 and 2) | 0 SIO out, 1 SCK, 2 SIO in, 3 CS |
+| [`i2c_rw.asm`](test/assembling/i2c_rw.asm) | I2C master in firmware, about 375 kHz, open-drain, clock stretching | 0 SDA, 1 SCL |
+
+I2C needs no I2C hardware: `OUT_P R0, Rlow, Z` pulls the pins in `Rlow` low and releases the rest, which gives open-drain lines, and `WAIT` on SCL handles clock stretching.
+
 `DELAY N` in assembly means N cycles in total; the assembler emits the hardware's "N - 1 extra cycles" encoding. `test/assembling/test_assembler.py` checks that the assembler reproduces every hand-assembled test program word for word.
 
 ## Verification
@@ -142,8 +153,8 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/pins` | `OUT_I` / `OUT_P` with every flag mode, pin release on HALT, no repeated side effects while halted |
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
-| `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (34 checks) |
-| `test/test.py` (cocotb) | loader, debug views, halt does not repeat side effects, serial transfers: the same pin-level checks, run by Tiny Tapeout's CI on the RTL and on the gate-level netlist |
+| `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (35 checks) |
+| `test/test.py` (cocotb, 10 tests) | the loader, debug, halt and serial checks above, plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 
@@ -158,7 +169,14 @@ Needs Icarus Verilog (`iverilog`, `vvp`), plus cocotb for `make` (`pip install -
 
 ## Hardening
 
-The GitHub Actions `gds` workflow builds the chip on every push. First run (2026-12-02, before the serial unit, 50 MHz constraints): **21 % utilisation** of the 8x4 area (about 15.8K cells, 2,230 flip-flops, 2,048 of them the instruction memory), no setup or hold violations, about 12 mW. The output pins were then registered and the clock constraint set to 60 MHz; the first full run with the serial unit at 60 MHz, including the gate-level test, is in progress.
+The GitHub Actions `gds` workflow builds the chip on every push.
+
+| Run | Clock | Utilisation | Worst setup slack (slow corner) | Result |
+|---|---|---|---|---|
+| 1, before the serial unit | 20 ns (50 MHz) | 21 % | 1.18 ns | passed; showed the output-pin paths would fail at 60 MHz, so `uo_out` was registered |
+| 2, with the serial unit | 16.7 ns (60 MHz) | 22 % | **0.56 ns** | passed: DRC 0, LVS match, 0 setup/hold violations, 16.4 mW |
+
+The margin at the slow corner (1.08 V, 125 °C) is only about 3 % of the clock period, so timing work is ongoing (registered GPIO outputs, a dedicated HALT fetch flop). Every RTL change is re-checked with a GDS run.
 
 ## Repository layout
 
@@ -166,7 +184,7 @@ The GitHub Actions `gds` workflow builds the chip on every push. First run (2026
 |---|---|
 | `src/` | RTL: `project.v` (top level), `program_counter.v`, `instruction_memory.v`, `instruction_decoder.v`, `register_file.v`, `alu.v`, `jump_unit.v`, `pin_driver.v`, `loader.v`, `stall_unit.v`, `serial_unit.v`, `flexpio_isa.vh` (opcodes) |
 | `test/` | pin-level testbenches, shared host tasks (`test/common/`), `run.sh`, cocotb tests (`test.py`) |
-| `test/assembling/` | assembler, its self-check, example UART program |
+| `test/assembling/` | assembler, its self-check, example programs (UART, SPI, I2C) |
 | `docs/design-notes.md` | design decisions, specs, hardening results, plan, and the record of AI use |
 | `info.yaml`, `src/config.json` | Tiny Tapeout project and flow configuration |
 
