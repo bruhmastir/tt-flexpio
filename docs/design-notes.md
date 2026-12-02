@@ -258,6 +258,36 @@ Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (sh
 
   This uses all spare `ui_in` pins, but it is only a mux, so pins can be reclaimed later (e.g. for pin mapping).
 
+## First hardening run (2026-12-02, commit `e0e5a12`, 20 ns clock)
+
+GDS job passed in 85 min. Precheck was still running; GL test failed (expected, see below); viewer failed because GitHub Pages is not enabled.
+
+| Metric | Value |
+|---|---|
+| Standard cells (logic, flops, buffers, hold fixes) | 15,791 (98,740 including fill/decap) |
+| Flip-flops | 2,230 (2,048 of them are the instruction memory) |
+| Hold-fix delay cells | 2,265 (mostly the memory flops' short "keep my value" feedback paths) |
+| **Utilisation** | **21.3 %** of the 8x4 core area |
+| Power (typical) | 12.4 mW |
+| Worst setup slack, slow corner (1.08 V, 125 C) | 1.18 ns overall; **4.03 ns register-to-register** |
+| Worst setup slack, typical corner | 6.62 ns |
+| Worst hold slack | 0.11 ns (fast corner), no violations |
+| Setup / hold / slew / cap violations | 0 / 0 / 0 / 0 |
+| Max-fanout warnings | 162 (warnings only; slew and cap are met) |
+
+**Reading the timing.** The worst path starts at the HALT synchroniser flop, goes through the IMEM read-address mux (`halt ? load_addr : pc`), the 128-to-1 memory read mux, the decoder and the debug-view mux, and ends at **`uo_out` (an output port)**. TT's constraints assume 4 ns of external delay on every output, so combinational paths that end at a pin are charged extra.
+
+**What it means for 60 MHz (16.67 ns):**
+- Register-to-register paths: about 4.03 - 3.33 = **~0.7 ns slack left**: passes, but tight, at the worst corner.
+- Paths into `uo_out`: about 1.18 - 3.33 = **~-2.2 ns: would fail**. Fix: register `uo_out` (one flop stage; the debug view and readback appear one cycle later, which the pin-level tests already tolerate).
+- Decision pending: register `uo_out`, then try `CLOCK_PERIOD` 16.67; otherwise stay at 50 MHz.
+
+**GL test failure:** `test/test.py` is the old cocotb test. It relies on `program.hex`, which does not exist in a netlist, so the instruction memory is X and `uio_out` cannot be converted to an integer. To fix: port the pin-level loader test to cocotb.
+
+**Power-up note:** the instruction memory has no reset, so after reset the core executes random memory (and may drive `uio` pins) until the host halts it. Either the host must hold HALT high through reset, or the design should start halted. Decision pending.
+
+Layout render: in the `gds_render` artifact of the GDS run (10 MB PNG, not committed).
+
 ## Stretch goals and scalability (2026-11-29)
 
 - **Instruction memory is not what limits USB or Ethernet; speed and data buffering are.**
