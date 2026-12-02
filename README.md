@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs a short program that drives and samples its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> Status (2026-12-02): the core, the program loader and the debug view are done and verified in simulation, and the design hardens to GDS. The serial unit (`OUT_S` / `IN_S` / `RATE`) is being written. Protocol programs, the assembler update and the cocotb / gate-level tests come next.
+> Status (2026-12-02): the core, program loader, debug view and hardware serial unit are done and verified in simulation, and the design hardens to GDS. The assembler covers the full ISA. Next: UART, SPI and I2C programs with tests, then gate-level verification and the write-up.
 
 ## At a glance
 
@@ -16,7 +16,8 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
 | Registers | 8 x 8-bit, `R0` always reads 0 |
 | GPIO | 8 bidirectional pins (`uio[7:0]`), per-pin direction |
 | Control flow | `JMP`, conditional jumps, `CALL`/`RET` with a 4-deep return stack |
-| Timing | `DELAY` (1-2048 cycles), `WAIT` for a pin pattern, programmable serial bit rate |
+| Timing | `DELAY` (1-2048 cycles), `WAIT` for a pin pattern |
+| Serial | Hardware shift in/out of 1-8 bits per instruction, LSB or MSB first, optional SPI clock, bit period 1-65536 clocks |
 | Observability | Debug view on `uo_out`: PC, any register, pin state, status flags |
 
 ## How it works
@@ -37,11 +38,16 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
         └──────────────┘                     │ regs + │ │ stall unit  │
                                              │ ALU    │ │ DELAY, WAIT │
                                              └───┬────┘ └─────────────┘
-                                                 ▼
+                                                 │        ┌─────────────┐
+                                                 ├───────►│ serial unit │ OUT_S / IN_S / RATE
+                                                 │        └──────┬──────┘
+                                                 ▼               ▼ (takes over 1-2 pins during a transfer)
                               pin driver (per-pin level and direction) ──► uio_out / uio_oe
 ```
 
 Every instruction takes one clock unless it stalls (`DELAY`, `WAIT`, serial transfers, or the HALT pin). All inputs from outside the chip pass through two-flop synchronisers.
+
+**Serial unit.** `RATE` sets the bit period N. `OUT_S` shifts a register out on one pin, one bit every N clocks; `IN_S` samples one pin in the middle of each bit period and shifts the bits into a register. Flag `[0]` picks LSB first (UART) or MSB first (SPI, I2C); flag `[1]` also drives an SPI mode-0 clock on the next pin (low for the first half of each bit, high for the second). A transfer of `count` bits takes `count x N + 2` cycles, and the core waits until it is done. While it runs, the unit drives its pins through the pin driver's override path; afterwards the pins return to their `OUT_P` / `OUT_I` state.
 
 ## Pinout
 
@@ -97,7 +103,34 @@ The core starts halted after reset, because the instruction memory powers up wit
 | | `JMPA` | `11100` | Test reg1: == 0, != 0, bit n set, bit n clear; target from a register |
 | | `JMPB` | `11101` | Compare reg1, reg2: ==, !=, <, >= (unsigned); target from a register |
 
-Unselected-pin flag for `OUT_P` / `OUT_I`: `00` hold, `01` reserved, `10` drive 0, `11` release (high-Z, for open-drain buses like I2C). The full layout, with every field, is in [`docs/design-notes.md`](docs/design-notes.md).
+Unselected-pin flag for `OUT_P` / `OUT_I`: `00` hold, `01` reserved, `10` drive 0, `11` release (high-Z, for open-drain buses like I2C). `IN_S` / `OUT_S`: register `[10:8]`, pin `[7:5]`, bit count `[4:2]` (`000` = 8), flags `[1:0]` = {SPI clock, MSB first}. The full layout, with every field, is in [`docs/design-notes.md`](docs/design-notes.md).
+
+## Assembler
+
+`test/assembling/assembler.py` turns assembly into a `$readmemh` hex file, with labels, `.equ` constants and readable condition names:
+
+```bash
+python3 test/assembling/assembler.py prog.asm prog.hex
+```
+
+Example: UART transmit at 115200 baud (8N1, 60 MHz), sending `'H'` forever on pin 0 ([`test/assembling/test_program.asm`](test/assembling/test_program.asm)):
+
+```asm
+.equ TX, 0
+        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit
+        LDI   R7, 0x09
+        RATE  R6, R7
+        OUT_I 1, 0x01           ; TX idles high
+        LDI   R1, 0x48          ; 'H'
+loop:   OUT_I 0, 0x01           ; start bit
+        DELAY 519
+        OUT_S R1, TX, 8         ; 8 data bits, LSB first
+        OUT_I 1, 0x01           ; stop bit
+        DELAY 519
+        JMP   loop
+```
+
+`DELAY N` in assembly means N cycles in total; the assembler emits the hardware's "N - 1 extra cycles" encoding. `test/assembling/test_assembler.py` checks that the assembler reproduces every hand-assembled test program word for word.
 
 ## Verification
 
@@ -109,26 +142,31 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/pins` | `OUT_I` / `OUT_P` with every flag mode, pin release on HALT, no repeated side effects while halted |
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
+| `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (34 checks) |
+| `test/test.py` (cocotb) | loader, debug views, halt does not repeat side effects, serial transfers: the same pin-level checks, run by Tiny Tapeout's CI on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 
 ```bash
 cd test
-./run.sh loader      # or: pins, stall, debug
+./run.sh loader      # Icarus testbenches: pins, stall, loader, debug, serial
+make                 # cocotb tests (RTL)
+make GATES=yes       # cocotb tests on the gate-level netlist (needs the netlist from the GDS run)
 ```
 
-Needs Icarus Verilog (`iverilog`, `vvp`). Waveforms are written to `test/<name>/tb_<name>.vcd` (open them with GTKWave or Surfer). The older cocotb test (`make` in `test/`) predates the current ISA and is being replaced.
+Needs Icarus Verilog (`iverilog`, `vvp`), plus cocotb for `make` (`pip install -r test/requirements.txt`). Waveforms are written to `test/<name>/tb_<name>.vcd` and `test/tb.fst` (open them with GTKWave or Surfer).
 
 ## Hardening
 
-The GitHub Actions `gds` workflow builds the chip on every push. First run (2026-12-02, 50 MHz constraints): **21 % utilisation** of the 8x4 area (about 15.8K cells, 2,230 flip-flops, 2,048 of them the instruction memory), no setup or hold violations, about 12 mW. The output pins were then registered to meet 60 MHz.
+The GitHub Actions `gds` workflow builds the chip on every push. First run (2026-12-02, before the serial unit, 50 MHz constraints): **21 % utilisation** of the 8x4 area (about 15.8K cells, 2,230 flip-flops, 2,048 of them the instruction memory), no setup or hold violations, about 12 mW. The output pins were then registered and the clock constraint set to 60 MHz; the first full run with the serial unit at 60 MHz, including the gate-level test, is in progress.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/` | RTL: `project.v` (top level), `program_counter.v`, `instruction_memory.v`, `instruction_decoder.v`, `register_file.v`, `alu.v`, `jump_unit.v`, `pin_driver.v`, `loader.v`, `stall_unit.v`, `flexpio_isa.vh` (opcodes) |
-| `test/` | pin-level testbenches, shared host tasks (`test/common/`), `run.sh` |
+| `src/` | RTL: `project.v` (top level), `program_counter.v`, `instruction_memory.v`, `instruction_decoder.v`, `register_file.v`, `alu.v`, `jump_unit.v`, `pin_driver.v`, `loader.v`, `stall_unit.v`, `serial_unit.v`, `flexpio_isa.vh` (opcodes) |
+| `test/` | pin-level testbenches, shared host tasks (`test/common/`), `run.sh`, cocotb tests (`test.py`) |
+| `test/assembling/` | assembler, its self-check, example UART program |
 | `docs/design-notes.md` | design decisions, specs, hardening results, plan, and the record of AI use |
 | `info.yaml`, `src/config.json` | Tiny Tapeout project and flow configuration |
 
