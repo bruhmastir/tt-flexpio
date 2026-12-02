@@ -180,7 +180,15 @@ module tt_um_bruhmastir_flexpio (
 	wire [7:0] pin_oe; // These are the outputs from the pin
 
 
-	wire [7:0] in_data = uio_sync2 & rd_data1;   // TODO serial unit: IN_S result
+	// Serial unit
+	wire [7:0] rx_data, alt_sel, alt_out, alt_oe; // Alternate outputs from the serial unit
+	wire [1:0] serial_flags; // Flags from the instruction decoder for the serial unit (bit order, clock enable)
+	wire busy; // Serial unit busy flag
+	wire [15:0] rate_val = {rd_data1, rd_data2}; // Serial unit rate value from registers 1 and 2
+	wire [7:0] tx_data = rd_data3; // Serial unit transmit data from register read port 3
+
+
+	wire [7:0] in_data = is_in_s ? rx_data : (uio_sync2 & rd_data1);
 	
 	reg [7:0] wr_data;
 	always @(*) begin
@@ -195,11 +203,12 @@ module tt_um_bruhmastir_flexpio (
 	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
 
 	// Helper for the stall unit
-	wire stall, delay_stall, wait_stall; // Stall signals from the stall unit
+	wire stall, delay_stall, wait_stall, serial_stall; // Stall signals from the stall unit
 
-	wire waiting = stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
+	wire waiting = stall || serial_stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
 
-	wire wr_en_exec   = wr_en      && !halt; // Only write to the register file if not halted
+	// Only write to the register file if not halted and no serial transfer in progress
+	wire wr_en_exec   = wr_en && !halt && !serial_stall;
 	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
 
 	// Instruction memory
@@ -210,7 +219,7 @@ module tt_um_bruhmastir_flexpio (
 	// Debug views
 	// ------------------------------------------------------------------------------------------------------------
 	wire [7:0] dbg_reg_data;
-	wire [7:0] core_status_view = {delay_stall, wait_stall, 1'b0, stack_depth, 2'b00};
+	wire [7:0] core_status_view = {delay_stall, wait_stall, busy, stack_depth, 2'b00};
 
 	reg [7:0] dbg_view;
 	always @(*) begin
@@ -264,7 +273,8 @@ module tt_um_bruhmastir_flexpio (
 		.is_in(is_in),
 		.is_in_s(is_in_s),
 		.target_pin(target_pin),
-		.bit_count(bit_count)
+		.bit_count(bit_count),
+		.serial_flags(serial_flags)
 	);
 
 	// ALU instantiation
@@ -341,9 +351,9 @@ module tt_um_bruhmastir_flexpio (
 		.mask(out_mask),
 		.value(out_value),
 		.mode(out_mode),
-		.alt_sel(8'd0), // No alternate source for now
-		.alt_out(8'd0),
-		.alt_oe(8'd0),
+		.alt_sel(alt_sel),
+		.alt_out(alt_out),
+		.alt_oe(alt_oe),
 		.pin_out(pin_out),
 		.pin_oe(pin_oe)
 	);
@@ -380,6 +390,28 @@ module tt_um_bruhmastir_flexpio (
 		.stall(stall),
 		.delay_stall(delay_stall),
 		.wait_stall(wait_stall)
+	);
+
+	serial_unit u_serial_unit (
+		.clk(clk),
+		.rst_n(rst_n),
+		.restart(pc_restart),
+		.halt(halt),
+		.is_rate(is_rate),
+		.rate_val(rate_val),
+		.is_out_s(is_out_s),
+		.is_in_s(is_in_s),
+		.target_pin(target_pin),
+		.bit_count(bit_count),
+		.flags(serial_flags),
+		.tx_data(tx_data),
+		.pins(uio_sync2),
+		.stall(serial_stall),
+		.busy(busy),
+		.rx_data(rx_data),
+		.alt_sel(alt_sel),
+		.alt_out(alt_out),
+		.alt_oe(alt_oe)
 	);
 
 

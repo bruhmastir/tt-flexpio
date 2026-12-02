@@ -180,6 +180,10 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-11-29, Claude: added the third read port to `register_file.v`.
   - 2026-11-29, Claude: `src/flexpio_isa.vh`, the decoder refactor to per-opcode flags, `info.yaml` tiles, and this notes doc. Design guidance: decoder style, toggle mode, jump unit, loader, area.
 
+  - 2026-12-02, Claude: serial-unit decisions write-up and `serial_unit.v` spec in these notes (design agreed with the user: bit-order and SPI-clock flags, mid-bit sampling, I2C in firmware with a hardware option later). RTL to be written by the user.
+  - 2026-12-02, user: `src/serial_unit.v` (from the spec; added the 17-bit `mid` overflow guard), `serial_flags` decoder output, `project.v` hookup, `info.yaml` source list. Claude reviewed it (found the decoder still blocking the IN_S register write, and `rx_data` used before its declaration; user fixed both).
+  - 2026-12-02, Claude: `test/serial/tb_serial.v` (34 pin-level checks: UART-style TX/RX, SPI mode 0 TX/RX in both bit orders, 5-bit transfers, busy = count x N, N = 0 with a 200-cycle halt mid-bit and RESUME = 1, pads released while halted), `serial_unit.v` added to `test/run.sh`. Shown to fail on four broken copies (sampling at count 0, no done cycle, no MSB alignment, halt not freezing).
+
 ## Program loader (protocol decided 2026-12-01)
 
 Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (shared: debug-select bit while running, LOAD while halted). Program bytes arrive on `uio_in[7:0]`; readback goes out on `uo_out[7:0]`. HALT, STROBE and LOAD are synchronised (2 flops) before use.
@@ -232,6 +236,36 @@ Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (sh
 **Reset:** everything 0 (state 0).
 
 **Not the loader's job (top level):** synchronizers and edges, IMEM read-address mux (`halt ? load_addr : pc`), `uo_out` (readback when halted), RESUME / PC restart.
+
+## Serial unit (phase 3, decided 2026-12-02)
+
+- **Scope:** hardware shifting for UART and SPI. Start/stop bits are still sent by the program (`OUT_I` + `DELAY`).
+- **Flags in `[1:0]` of `OUT_S`/`IN_S`:**
+  - `[0]` bit order: 0 = LSB first (UART), 1 = MSB first (SPI, I2C). Received values are right-aligned.
+  - `[1]` clock side-set: 1 = also drive a clock on pin `target_pin + 1` (wraps 7 → 0): low for the first half of each bit, high for the second half (SPI mode 0). Needs N ≥ 2.
+- **`IN_S` samples mid-bit,** at count `floor(N/2)` of each bit period. This is mid-bit for UART and the rising clock edge for SPI mode 0.
+- **I2C stays in firmware for now** (open-drain via `OUT_I` mode 11, `WAIT` on SCL handles clock stretching). At 400 kHz there are 150 clocks per bit, so speed is not a problem.
+  - **Later option (if time after the 2027-01-01 checkpoint):** hardware I2C byte transfers. Kept reachable by: free opcodes `01101 01110 01111` (e.g. `I2C_TX`/`I2C_RX` with ACK as the 9th bit), and `pin_driver`'s `alt_oe` already allows open-drain (drive `alt_out = 0`, `alt_oe = !bit`). Firmware I2C is the fallback and stays in the write-up either way.
+
+### `serial_unit.v` spec
+
+- **Ports**
+  - In: `clk`, `rst_n`, `halt`, `restart`; `is_rate`, `rate_val[15:0]` = `{rd_data1, rd_data2}`; `is_out_s`, `is_in_s`, `target_pin[2:0]`, `bit_count[2:0]` (000 = 8), `flags[1:0]`; `tx_data[7:0]` = `rd_data3`; `pins[7:0]` = `uio_sync2`.
+  - Out: `stall`, `busy`, `rx_data[7:0]`, `alt_sel[7:0]`, `alt_out[7:0]`, `alt_oe[7:0]`.
+- **Registers:** `rate_m1[15:0]` (N−1, reset 0 so N = 1), `period_cnt[15:0]`, `bits_left[3:0]`, `tx_sh[7:0]`, `rx_sh[7:0]`, `active`, `done`.
+- **Behaviour** (whole block: reset, then `restart` clears `active`/`done`, then only `if (!halt)`):
+  - `RATE`: `rate_m1 <= rate_val - 1`. N = 0 gives `FFFF`, i.e. 65,536 clocks, for free.
+  - **Arrival cycle** (`OUT_S`/`IN_S`, `!active`, `!done`): `active <= 1`, `period_cnt <= 0`, `bits_left <=` count (0 → 8), load `tx_sh` (for MSB first, pre-shift left by `8 − count` so the first bit is in `[7]`), clear `rx_sh`.
+  - **While active**, every clock `period_cnt++`. At `period_cnt == mid` (`mid = floor(N/2)`), sample `pins[target_pin]` into `rx_sh` (LSB first: shift right, new bit into `[7]`; MSB first: shift left, new bit into `[0]`). At `period_cnt == rate_m1`: reset `period_cnt`, shift `tx_sh` toward the output end, `bits_left--`; if it was the last bit, `active <= 0`, `done <= 1`.
+  - **Done cycle:** `done <= 0`. The core is released this cycle; for `IN_S` the register write happens now.
+  - Total: `count × N + 2` cycles per `OUT_S`/`IN_S` (one setup, one done).
+- **Outputs**
+  - `stall = (is_out_s || is_in_s) && !done`; `busy = active`.
+  - Data bit = `tx_sh[0]` (LSB first) or `tx_sh[7]` (MSB first). Clock bit = `period_cnt >= mid`.
+  - `alt_sel`/`alt_oe`: while `active`, the data pin for `OUT_S`, plus pin `target_pin + 1` if the clock flag is set (both `OUT_S` and `IN_S`). Otherwise 0, so the pins fall back to `pin_driver`'s own state.
+  - `rx_data`: MSB first → `rx_sh`; LSB first → `rx_sh >> (8 − count)` (right-align).
+- **Known limits (from review):** the data pin shows `pin_driver`'s own level for the setup cycle and the done cycle; harmless for UART (<0.5% of a bit at 115200). SPI **receive** needs about N ≥ 6 (≤ 10 MHz) because `uio_sync2` lags the pad by 2 cycles; SPI transmit works down to N = 2.
+- **Hookup in `project.v`:** `waiting = stall || serial_stall || halt`; `in_data = is_in_s ? rx_data : uio_sync2 & rd_data1`; `wr_en_exec` also needs `&& !serial_stall`; `alt_*` into `pin_driver`; status view bit 5 = `busy`. Decoder: expose `instr[1:0]` as `serial_flags` (same bits as `jump_cond`).
 
 ## Pinout (phase 2, agreed 2026-11-29)
 

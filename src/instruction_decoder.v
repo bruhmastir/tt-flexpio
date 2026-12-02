@@ -43,7 +43,8 @@ module instruction_decoder (
     output wire        is_in,           // Any IN instruction (IN_P, IN_S)
     output wire        is_in_s,         // IN_S: serial input (I/O unit shifts instead of sampling in parallel)
     output wire [2:0]  target_pin,      // IN_S / OUT_S target pin ([7:5])
-    output wire [2:0]  bit_count        // IN_S / OUT_S bit count ([4:2])
+    output wire [2:0]  bit_count,       // IN_S / OUT_S bit count ([4:2])
+    output wire [1:0]  serial_flags     // IN_S / OUT_S: bit order [0] and clock side set [1] flags for serial unit
 );
 
     // Opcode names (OP_*) live in one place, shared by all modules
@@ -114,10 +115,11 @@ module instruction_decoder (
     assign is_in_s  = op_in_s;
 
     // Pin I/O fields
-    assign out_mode    = instr[10:9];
-    assign out_val     = instr[8];
-    assign target_pin  = instr[7:5];
-    assign bit_count   = instr[4:2];
+    assign out_mode     = instr[10:9];
+    assign out_val      = instr[8];
+    assign target_pin   = instr[7:5];
+    assign bit_count    = instr[4:2];
+    assign serial_flags = instr[1:0]; // [0] = bit order, [1] = clock side set
 
     // Stall fields
     assign delay_count = instr[10:0];
