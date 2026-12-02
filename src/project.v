@@ -106,16 +106,6 @@ module tt_um_bruhmastir_flexpio (
 	// ============================================================================================================
 	// ============================================================================================================
 
-	reg started;
-
-	always @(posedge clk or negedge rst_n) begin
-		if (!rst_n) begin
-			started <= 1'b0;
-		end else if (halt_fall) begin
-			started <= 1'b1; // Start the core when the halt pin goes low for the first time
-		end
-	end
-
 	// ------------------------------------------------------------------------------------------------------------
 	// Input synchronization: the uio_in and ui_in pins are asynchronous to clk, so we need to synchronize them before using them in the core.
 	// ------------------------------------------------------------------------------------------------------------
@@ -146,6 +136,17 @@ module tt_um_bruhmastir_flexpio (
 	wire halt_pin    =  ui_in_sync2[7];
 	wire halt_rise   =  ui_in_sync2[7] & ~ui_in_prev[7]; // Rising edge
 	wire halt_fall   = ~ui_in_sync2[7] &  ui_in_prev[7]; // Falling edge
+
+	// Starting the core safely
+	reg started;
+
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			started <= 1'b0;
+		end else if (halt_fall) begin
+			started <= 1'b1; // Start the core after the host has released HALT once
+		end
+	end
 
 	wire halt 		 =  halt_pin || !started;
 
