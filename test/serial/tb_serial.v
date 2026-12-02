@@ -6,7 +6,7 @@
 //
 // Part A, N = 8 clocks per bit:
 //   UART-style TX (LSB first, no clock), SPI mode 0 TX (MSB first + clock, 8 and 5 bits),
-//   UART-style RX (LSB first, 8 bits), SPI mode 0 RX (MSB first + clock on pin 3, 5 bits).
+//   UART-style RX (LSB first, 8 bits), SPI mode 0 RX (MSB first + clock on pin 1, 5 bits).
 // Part B, N = 0 (65536 clocks per bit): one-bit OUT_S, halted for 200 cycles in the middle,
 //   continued with RESUME = 1. Checks the busy time = 65536 + 200 and pads released while halted.
 
@@ -33,6 +33,13 @@ module tb_serial;
 
 	always #5 clk = ~clk;
 
+	// Watchdog: a missing edge must fail the test, not hang it (whole bench needs about 7 ms)
+	initial begin
+		#50_000_000;
+		$display("FAIL  watchdog: test did not finish in 50 ms (waiting for an edge that never came?)");
+		$finish;
+	end
+
 	integer cyc = 0;
 	always @(posedge clk) cyc <= cyc + 1;
 
@@ -53,7 +60,7 @@ module tb_serial;
 	//  7: LDI   R2, 16              8216
 	//  8: OUT_S R2, pin0, 5, MSB+C  2217   5 bits: 10110
 	//  9: IN_S  R3, pin2, 8, LSB    1B40   host sends 3C
-	// 10: IN_S  R4, pin2, 5, MSB+C  1C57   clock on pin 3, host sends 01101 (0D)
+	// 10: IN_S  R4, pin2, 5, MSB+C  1C57   clock on pin 1, host sends 01101 (0D)
 	// 11: JMP   11                  D00B
 	localparam integer A_LEN = 12;
 	reg [15:0] prog_a [0:A_LEN-1];
@@ -157,13 +164,13 @@ module tb_serial;
 			if (k < 7) wait_clks(N);
 		end
 
-		// ---- 10: IN_S 5 bits MSB first + clock on pin 3: host is an SPI mode 0 slave ----
-		$display("--- IN_S 5 bits MSB first, clock on pin 3 (host sends 01101)");
+		// ---- 10: IN_S 5 bits MSB first + clock on pin 1 (IN_S clocks pin - 1): host is an SPI mode 0 slave ----
+		$display("--- IN_S 5 bits MSB first, clock on pin 1 (host sends 01101)");
 		@(negedge uo_out[5]);                 // end of IN_S 8
 		uio_in[2] = rx_b[4];
 		@(posedge uo_out[5]);
 		for (k = 3; k >= 0; k = k - 1) begin
-			@(negedge pad[3]);                // slave shifts on the falling edge
+			@(negedge pad[1]);                // slave shifts on the falling edge
 			#1 uio_in[2] = rx_b[k];
 		end
 		@(negedge uo_out[5]);

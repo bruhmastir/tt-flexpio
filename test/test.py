@@ -365,7 +365,7 @@ PROG_SERIAL = [
     0x8216,  #  7: LDI   R2, 16
     0x2217,  #  8: OUT_S R2, pin0, 5, MSB+C  10110
     0x1B40,  #  9: IN_S  R3, pin2, 8, LSB    host sends 3C
-    0x1C57,  # 10: IN_S  R4, pin2, 5, MSB+C  clock on pin 3, host sends 01101
+    0x1C57,  # 10: IN_S  R4, pin2, 5, MSB+C  clock on pin 1 (IN_S clocks pin - 1), host sends 01101
     0xD00B,  # 11: JMP   11
 ]
 
@@ -428,16 +428,18 @@ async def test_serial(dut):
         if k < 7:
             await h.clks(N)
 
-    dut._log.info("--- IN_S 5 bits MSB first, clock on pin 3 (host is an SPI mode 0 slave)")
+    dut._log.info("--- IN_S 5 bits MSB first, clock on pin 1 (host is an SPI mode 0 slave)")
     rx_b = 0b01101
     await h.wait_for(lambda: not h.busy(), 200, "IN_S 8 end")
     h.set_uio_bit(2, (rx_b >> 4) & 1)
     await h.wait_for(h.busy, 200, "IN_S 5 start")
-    prev = h.pad_bit(3)
-    k = 3
+    prev = h.pad_bit(1)
+    k, limit = 3, 2000
     while k >= 0:
+        limit -= 1
+        assert limit > 0, "no falling SCK edges on pin 1 during IN_S"
         await h.clks(1)
-        now = h.pad_bit(3)
+        now = h.pad_bit(1)
         if prev == "1" and now == "0":  # slave shifts on the falling edge
             h.set_uio_bit(2, (rx_b >> k) & 1)
             k -= 1
@@ -625,8 +627,8 @@ async def test_uart_rx_echo(dut):
 
 
 # --------------------------------------------------------------------------------------------------
-# SPI: run test/assembling/spi_read.asm. The host plays a 3-wire SPI mode 0 slave (pin 0 SIO, pin 1 SCK,
-# pin 2 CS): it reads the command on rising SCK edges, then drives two reply bytes, changing SIO on
+# SPI: run test/assembling/spi_read.asm. The host plays a 3-wire SPI mode 0 slave whose single SIO line
+# is wired to pins 0 (chip sends) and 2 (chip receives); pin 1 SCK, pin 3 CS: it reads the command on rising SCK edges, then drives two reply bytes, changing SIO on
 # falling edges. Checks the command, the replies in R2/R3, that the chip never drives SIO while the
 # slave does, the SCK edge count and the CS framing.
 # --------------------------------------------------------------------------------------------------
@@ -634,29 +636,31 @@ SPI_REPLY = [0xC2, 0x28]
 
 
 async def spi_slave(h, reply, log, stop):
-    """3-wire SPI mode 0 slave on the pads. Fills log with: cmd, rising-edge count, contention count."""
+    """3-wire SPI mode 0 slave. SIO = slave's bit while it drives, else chip pin 0 (z reads as 1: pull-up).
+    SIO is fed back to the chip on pin 2. Fills log with: cmd, rising-edge count, contention count."""
     cmd, rises, contention, prev_sck, prev_cs = 0, 0, 0, "0", "1"
     out_bits = [(b >> (7 - k)) & 1 for b in reply for k in range(8)]
-    driving, nxt = False, 0
+    driving, nxt, my_bit = False, 0, 1
     while not stop[0]:
         await ClockCycles(h.dut.clk, 1)
         await Timer(1, unit="ns")
-        sck, cs, sio = h.pad_bit(1), h.pad_bit(2), h.pad_bit(0)
+        sck, cs, chip = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
         if cs == "1":
             if prev_cs == "0":
                 log["cs_rises"] = log.get("cs_rises", 0) + 1
             driving = False
         else:
-            if driving and sio != "z":
+            if driving and chip != "z":
                 contention += 1
             if prev_sck == "0" and sck == "1":
                 rises += 1
                 if rises <= 8:
-                    cmd = (cmd << 1) | (1 if sio == "1" else 0)
+                    cmd = (cmd << 1) | (1 if chip == "1" else 0)
             if prev_sck == "1" and sck == "0" and rises >= 8 and nxt < len(out_bits):
-                driving = True                        # falling edge: put the next reply bit out
-                h.set_uio_bit(0, out_bits[nxt])
+                driving, my_bit = True, out_bits[nxt]   # falling edge: put the next reply bit out
                 nxt += 1
+        sio = my_bit if driving else (0 if chip == "0" else 1)
+        h.set_uio_bit(2, sio)
         prev_sck, prev_cs = sck, cs
     log.update(cmd=cmd, rises=rises, contention=contention)
 
@@ -682,7 +686,7 @@ async def test_spi_read(dut):
     # and the chip releases SIO one instruction later (OUT_P ... Z). Without the release it would be ~130.
     h.check("cycles where chip and slave both drove SIO (turnaround)", log["contention"], 1)
     h.check("CS went high once at the end", log.get("cs_rises", 0), 1)
-    h.check_pad("idle: CS high, SCK low, SIO low", "zzzzz100")
+    h.check_pad("idle: CS high, SCK low, SIO out low, pin 2 input", "zzzz1z00")
     await h.set_view(V_REG, 2)
     h.check("R2 = reply byte 0", h.uo(), SPI_REPLY[0])
     await h.set_view(V_REG, 3)
@@ -810,4 +814,62 @@ async def test_i2c(dut):
     h.check("R1 = byte read back", h.uo(), 0x3C)
     await h.set_view(V_REG, 6)
     h.check("R6 = 0 (all ACKed)", h.uo(), 0)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# 4-wire SPI: run test/assembling/spi_4wire.asm (pin 0 MOSI, 1 SCK, 2 MISO, 3 CS). OUT_S on pin 0 and
+# IN_S on pin 2 must both clock pin 1. The host slave reads the command on MOSI and replies on MISO.
+# --------------------------------------------------------------------------------------------------
+async def spi4_slave(h, reply, log, stop):
+    cmd, rises, miso_driven, prev_sck, prev_cs, other_clk = 0, 0, 0, "0", "1", 0
+    out_bits = [(b >> (7 - k)) & 1 for b in reply for k in range(8)]
+    nxt = 0
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, mosi = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
+        if h.pad_bit(2) != "z":
+            miso_driven += 1                          # chip must never drive MISO
+        if h.pad_bit(3) == "0" and any(h.pad_bit(p) not in ("0", "z") for p in (4, 5, 6, 7)):
+            other_clk += 1                            # a clock on any other pin
+        if cs == "1" and prev_cs == "0":
+            log["cs_rises"] = log.get("cs_rises", 0) + 1
+        if cs == "0":
+            if prev_sck == "0" and sck == "1":
+                rises += 1
+                if rises <= 8:
+                    cmd = (cmd << 1) | (1 if mosi == "1" else 0)
+            if prev_sck == "1" and sck == "0" and rises >= 8 and nxt < len(out_bits):
+                h.set_uio_bit(2, out_bits[nxt])
+                nxt += 1
+        prev_sck, prev_cs = sck, cs
+    log.update(cmd=cmd, rises=rises, miso_driven=miso_driven, other_clk=other_clk)
+
+
+@cocotb.test()
+async def test_spi_4wire(dut):
+    h = await start(dut)
+    prog = assemble_file("spi_4wire.asm")
+    await h.set_halt(1)
+    await h.load(prog)
+    log, stop = {}, [False]
+    slave = cocotb.start_soon(spi4_slave(h, SPI_REPLY, log, stop))
+    await h.run(V_PC)
+    park = len(prog) - 1
+    await h.wait_for(lambda: h.uo() == park, 2000, "program reaches park")
+    await h.clks(10)
+    stop[0] = True
+    await slave
+
+    h.check("slave received command on MOSI", log["cmd"], 0x9F)
+    h.check("SCK (pin 1) rising edges = 24", log["rises"], 24)
+    h.check("cycles the chip drove MISO", log["miso_driven"], 0)
+    h.check("cycles another pin toggled high", log["other_clk"], 0)
+    h.check("CS went high once at the end", log.get("cs_rises", 0), 1)
+    h.check_pad("idle: CS high, MISO input, SCK and MOSI low", "zzzz1z00")
+    await h.set_view(V_REG, 2)
+    h.check("R2 = reply byte 0", h.uo(), SPI_REPLY[0])
+    await h.set_view(V_REG, 3)
+    h.check("R3 = reply byte 1", h.uo(), SPI_REPLY[1])
     h.summary()
