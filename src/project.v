@@ -106,6 +106,16 @@ module tt_um_bruhmastir_flexpio (
 	// ============================================================================================================
 	// ============================================================================================================
 
+	reg started;
+
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			started <= 1'b0;
+		end else if (halt_fall) begin
+			started <= 1'b1; // Start the core when the halt pin goes low for the first time
+		end
+	end
+
 	// ------------------------------------------------------------------------------------------------------------
 	// Input synchronization: the uio_in and ui_in pins are asynchronous to clk, so we need to synchronize them before using them in the core.
 	// ------------------------------------------------------------------------------------------------------------
@@ -133,15 +143,17 @@ module tt_um_bruhmastir_flexpio (
 	end
 
 	// Individual control signals and safe edge detectors, mainly used by the loader module
-	wire halt        = ui_in_sync2[7];
+	wire halt_pin    =  ui_in_sync2[7];
 	wire halt_rise   =  ui_in_sync2[7] & ~ui_in_prev[7]; // Rising edge
 	wire halt_fall   = ~ui_in_sync2[7] &  ui_in_prev[7]; // Falling edge
 
-	wire strobe      = ui_in_sync2[6];
+	wire halt 		 =  halt_pin || !started;
+
+	wire strobe      =  ui_in_sync2[6];
 	wire strobe_edge =  ui_in_sync2[6] ^  ui_in_prev[6]; // Both edges (safe)
 
-	wire resume      = ui_in_sync2[5];
-	wire pc_restart  = halt_fall && !resume;
+	wire resume      =  ui_in_sync2[5];
+	wire pc_restart  =  halt_fall && !resume;
 
 	wire [2:0] stack_depth;
 
@@ -374,7 +386,12 @@ module tt_um_bruhmastir_flexpio (
 
 
 	// All output pins must be assigned. If not used, assign to 0.
-	assign uo_out = halt ? readback_byte : dbg_view;
+	reg [7:0] uo_out_r;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) uo_out_r <= 8'd0;
+		else        uo_out_r <= halt ? readback_byte : dbg_view;
+	end
+	assign uo_out = uo_out_r;
 	assign uio_out = pin_out;
 	assign uio_oe  = halt ? 8'd0 : pin_oe; // If halted, force all pins to input (high-Z)
 
