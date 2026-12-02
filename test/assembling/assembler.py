@@ -1,46 +1,253 @@
 #!/usr/bin/env python3
+"""FlexPIO assembler.
+
+    python3 assembler.py prog.asm prog.hex      # write a $readmemh file (one 16-bit word per line)
+    from assembler import assemble               # assemble(text) -> list of 16-bit ints
+
+Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
+
+    .equ  TX, 0                 named constant
+    loop:                       label (may share a line with an instruction)
+
+    IN_P  Rd, Rmask             Rd = pins & Rmask
+    IN_S  Rd, pin, bits [, MSB] [, CLK]
+    OUT_S Rs, pin, bits [, MSB] [, CLK]
+    OUT_P Rval, Rmask [, mode]  mode: HOLD (default) | ZERO | Z  (unselected pins)
+    OUT_I val, mask [, mode]    val 0/1, mask 8-bit immediate
+    WAIT  Rpattern, Rmask       stall until (pins & mask) == (pattern & mask)
+    DELAY N                     N cycles in total (1..2048); DELAY 1 = one-cycle NOP, DELAY 0 = nothing
+    RATE  Rhi, Rlo              serial bit period N = {Rhi, Rlo} clocks (0 = 65536)
+    LDI   Rd, imm|label         8-bit immediate (a label gives its address)
+    MOV   Rd, Rs
+    ADD/SUB/AND/OR/XOR Rd, Ra, Rb
+    NOT   Rd, Ra
+    JMP   label|addr            CALL label|addr     RET
+    JMPA  Rtarget, Ra, EQZ | NEZ | BIT1 n | BIT0 n  (target address is in Rtarget)
+    JMPB  Rtarget, Ra, Rb, EQ | NE | LT | GE        (unsigned compare)
+    NOP
+
+bits = 1..8; pins and bit indexes 0..7; numbers: 12, 0x0C, 0b1100.
+"""
+
+import re
 import sys
 
-def assemble(assembly_code):
-    machine_code = []
-    for line in assembly_code.splitlines():
-        line = line.split('#')[0].strip() # Remove comments
+MEM_WORDS = 128
+
+OPCODES = {
+    "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "OUT_I": 0b00111,
+    "WAIT": 0b01000, "DELAY": 0b01001, "RATE": 0b01100,
+    "LDI": 0b10000, "MOV": 0b10001,
+    "XOR": 0b10010, "NOT": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
+    "CALL": 0b11000, "RET": 0b11001, "JMP": 0b11010, "JMPA": 0b11100, "JMPB": 0b11101,
+}
+OUT_MODES = {"HOLD": 0b00, "ZERO": 0b10, "Z": 0b11}
+JMPA_CONDS = {"EQZ": 0b00, "NEZ": 0b01, "BIT1": 0b10, "BIT0": 0b11}
+JMPB_CONDS = {"EQ": 0b00, "NE": 0b01, "LT": 0b10, "GE": 0b11}
+
+
+class AsmError(Exception):
+    pass
+
+
+def _fields(op, r0=0, r1=0, r2=0, low=0):
+    """Standard layout: opcode[15:11] reg0[10:8] reg1[7:5] reg2[4:2] low[1:0]."""
+    return (OPCODES[op] << 11) | (r0 << 8) | (r1 << 5) | (r2 << 2) | low
+
+
+def _size(op, args, symbols):
+    """Words an instruction emits (known in pass 1, before labels are resolved)."""
+    if op == "DELAY":
+        n = _number(args[0], symbols) if args else None
+        return 0 if n == 0 else 1
+    return 1
+
+
+def _number(tok, symbols):
+    t = tok.upper()
+    if t in symbols:
+        return symbols[t]
+    try:
+        return int(tok, 0)
+    except ValueError:
+        return None
+
+
+def assemble(text):
+    """Assemble source text; returns a list of 16-bit words. Raises AsmError with the line number."""
+    # ---- pass 1: strip comments, collect labels and .equ, count words ----
+    lines = []          # (line_no, mnemonic, args)
+    symbols = {}
+    addr = 0
+    for no, raw in enumerate(text.splitlines(), 1):
+        line = re.split(r"[;#]", raw, maxsplit=1)[0].strip()
+        while True:
+            m = re.match(r"^([A-Za-z_]\w*)\s*:\s*(.*)$", line)
+            if not m:
+                break
+            name = m.group(1).upper()
+            if name in symbols:
+                raise AsmError(f"line {no}: '{m.group(1)}' defined twice")
+            symbols[name] = addr
+            line = m.group(2)
         if not line:
             continue
-        
-        parts = line.split()
-        mnemonic = parts[0].upper()
-        
-        if mnemonic == "SET":
-            # Syntax: SET pin_mask val (e.g., SET 0b00000001 1 or SET 0x01 1)
-            mask = int(parts[1], 0) & 0xFF
-            val = int(parts[2], 0) & 1
-            # Opcode 000 (3 bits), unused (1 bit), mask (8 bits), val (1 bit), unused (3 bits) = 16 bits
-            instr = (0b000 << 13) | (mask << 4) | (val << 3)
-            machine_code.append(f"{instr:04X}")
-            
-        elif mnemonic == "WAIT":
-            # Syntax: WAIT cycles (e.g., WAIT 10)
-            cycles = int(parts[1], 0) & 0x3FF # 10-bit count
-            # Opcode 001 (3 bits), unused (3 bits), cycles (10 bits) = 16 bits
-            instr = (0b001 << 13) | (cycles & 0x3FF)
-            machine_code.append(f"{instr:04X}")
-            
-        else:
-            raise ValueError(f"Unknown instruction: {mnemonic}")
-            
-    return machine_code
+        parts = [p for p in re.split(r"[,\s]+", line) if p]
+        op, args = parts[0].upper(), parts[1:]
+        if op == ".EQU":
+            if len(args) != 2:
+                raise AsmError(f"line {no}: .equ needs a name and a value")
+            name = args[0].upper()
+            if name in symbols:
+                raise AsmError(f"line {no}: '{args[0]}' defined twice")
+            val = _number(args[1], symbols)
+            if val is None:
+                raise AsmError(f"line {no}: bad value '{args[1]}'")
+            symbols[name] = val
+            continue
+        if op not in OPCODES and op != "NOP":
+            raise AsmError(f"line {no}: unknown instruction '{parts[0]}'")
+        lines.append((no, op, args))
+        addr += _size(op, args, symbols)
+
+    if addr > MEM_WORDS:
+        raise AsmError(f"program is {addr} words; the instruction memory holds {MEM_WORDS}")
+
+    # ---- pass 2: encode ----
+    words = []
+    for no, op, args in lines:
+        def err(msg):
+            raise AsmError(f"line {no} ({op}): {msg}")
+
+        def need(n_min, n_max=None):
+            n_max = n_min if n_max is None else n_max
+            if not n_min <= len(args) <= n_max:
+                want = n_min if n_min == n_max else f"{n_min}-{n_max}"
+                err(f"expected {want} operand(s), got {len(args)}")
+
+        def reg(tok):
+            m = re.fullmatch(r"[Rr]([0-7])", tok)
+            if not m:
+                err(f"'{tok}' is not a register R0-R7")
+            return int(m.group(1))
+
+        def num(tok, lo, hi, what):
+            v = _number(tok, symbols)
+            if v is None:
+                err(f"'{tok}' is not a number or known name")
+            if not lo <= v <= hi:
+                err(f"{what} {v} out of range {lo}..{hi}")
+            return v
+
+        def serial():
+            need(3, 5)
+            r = reg(args[0])
+            pin = num(args[1], 0, 7, "pin")
+            bits = num(args[2], 1, 8, "bit count")
+            flags = 0
+            for f in args[3:]:
+                fu = f.upper()
+                if fu == "MSB":
+                    flags |= 0b01
+                elif fu == "LSB":
+                    pass
+                elif fu == "CLK":
+                    flags |= 0b10
+                else:
+                    err(f"unknown flag '{f}' (use MSB, LSB, CLK)")
+            return _fields(op, r, pin, bits & 7, flags)   # 8 bits encodes as 000
+
+        def mode(i):
+            if len(args) <= i:
+                return 0
+            m = args[i].upper()
+            if m not in OUT_MODES:
+                err(f"unknown mode '{args[i]}' (use HOLD, ZERO, Z)")
+            return OUT_MODES[m]
+
+        if op == "NOP":
+            need(0)
+            words.append(0x0000)
+        elif op == "IN_P":
+            need(2)
+            words.append(_fields(op, reg(args[0]), reg(args[1])))
+        elif op in ("IN_S", "OUT_S"):
+            words.append(serial())
+        elif op == "OUT_P":
+            need(2, 3)
+            words.append((OPCODES[op] << 11) | (mode(2) << 9) | (reg(args[0]) << 5) | (reg(args[1]) << 2))
+        elif op == "OUT_I":
+            need(2, 3)
+            val = num(args[0], 0, 1, "value")
+            mask = num(args[1], 0, 255, "mask")
+            words.append((OPCODES[op] << 11) | (mode(2) << 9) | (val << 8) | mask)
+        elif op == "WAIT":
+            need(2)
+            words.append(_fields(op, 0, reg(args[0]), reg(args[1])))
+        elif op == "DELAY":
+            need(1)
+            n = num(args[0], 0, 2048, "delay")
+            if n > 0:
+                words.append((OPCODES[op] << 11) | (n - 1))
+        elif op == "RATE":
+            need(2)
+            words.append(_fields(op, 0, reg(args[0]), reg(args[1])))
+        elif op == "LDI":
+            need(2)
+            words.append((OPCODES[op] << 11) | (reg(args[0]) << 8) | num(args[1], -128, 255, "immediate") & 0xFF)
+        elif op == "MOV":
+            need(2)
+            words.append(_fields(op, reg(args[0]), reg(args[1])))
+        elif op == "NOT":
+            need(2)
+            words.append(_fields(op, reg(args[0]), reg(args[1])))
+        elif op in ("ADD", "SUB", "AND", "OR", "XOR"):
+            need(3)
+            words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2])))
+        elif op in ("JMP", "CALL"):
+            need(1)
+            words.append((OPCODES[op] << 11) | num(args[0], 0, MEM_WORDS - 1, "address"))
+        elif op == "RET":
+            need(0)
+            words.append(OPCODES[op] << 11)
+        elif op == "JMPA":
+            need(3, 4)
+            cond = args[2].upper()
+            if cond not in JMPA_CONDS:
+                err(f"unknown condition '{args[2]}' (use EQZ, NEZ, BIT1 n, BIT0 n)")
+            bit = 0
+            if cond in ("BIT1", "BIT0"):
+                if len(args) != 4:
+                    err(f"{cond} needs a bit index")
+                bit = num(args[3], 0, 7, "bit index")
+            elif len(args) != 3:
+                err(f"{cond} takes no bit index")
+            words.append(_fields(op, reg(args[0]), reg(args[1]), bit, JMPA_CONDS[cond]))
+        elif op == "JMPB":
+            need(4)
+            cond = args[3].upper()
+            if cond not in JMPB_CONDS:
+                err(f"unknown condition '{args[3]}' (use EQ, NE, LT, GE)")
+            words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2]), JMPB_CONDS[cond]))
+
+    return words
+
+
+def to_hex(words):
+    return "".join(f"{w:04X}\n" for w in words)
+
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        print("Usage: python assemble.py <input.asm> <output.hex>")
+    if len(sys.argv) != 3:
+        print("usage: python3 assembler.py <input.asm> <output.hex>")
         sys.exit(1)
-        
-    with open(sys.argv[1], "r") as f:
-        code = f.read()
-        
-    hex_lines = assemble(code)
-    
+    with open(sys.argv[1]) as f:
+        src = f.read()
+    try:
+        words = assemble(src)
+    except AsmError as e:
+        print(f"{sys.argv[1]}: {e}")
+        sys.exit(1)
     with open(sys.argv[2], "w") as f:
-        f.write("\n".join(hex_lines) + "\n")
-    print(f"Successfully compiled {sys.argv[1]} -> {sys.argv[2]} ({len(hex_lines)} instructions)")
+        f.write(to_hex(words))
+    print(f"{len(words)} words -> {sys.argv[2]}")

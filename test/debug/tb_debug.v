@@ -47,7 +47,7 @@ module tb_debug;
 	//  6: XOR  R7, R1, R2    9728   R7 = 06
 	//  7: CALL 10            C00A   depth 1, returns to 8
 	//  8: JMP  8             D008   end: park here
-	//  9: NOT  R7, R1        9720   (never reached: if it runs, R7 becomes FA)
+	//  9: NOT  R7, R1        9F20   (never reached: if it runs, R7 becomes FA)
 	// 10: CALL 12            C00C   depth 2, returns to 11
 	// 11: RET                C800   back to 8, depth 0
 	// 12: DELAY 1023         4BFF   long stall: sample PC / status here (depth 2)
@@ -57,7 +57,7 @@ module tb_debug;
 	initial begin
 		prog[0]  = 16'h8105; prog[1]  = 16'h8203; prog[2]  = 16'hA328; prog[3]  = 16'hAC28;
 		prog[4]  = 16'hB528; prog[5]  = 16'hBE28; prog[6]  = 16'h9728; prog[7]  = 16'hC00A;
-		prog[8]  = 16'hD008; prog[9]  = 16'h9720; prog[10] = 16'hC00C; prog[11] = 16'hC800;
+		prog[8]  = 16'hD008; prog[9]  = 16'h9F20; prog[10] = 16'hC00C; prog[11] = 16'hC800;
 		prog[12] = 16'h4BFF; prog[13] = 16'hC800;
 	end
 

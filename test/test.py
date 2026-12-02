@@ -246,7 +246,7 @@ PROG_DEBUG = [
     0x9728,  #  6: XOR  R7, R1, R2   06
     0xC00A,  #  7: CALL 10           depth 1, returns to 8
     0xD008,  #  8: JMP  8            park
-    0x9720,  #  9: NOT  R7, R1       never reached (R7 would become FA)
+    0x9F20,  #  9: NOT  R7, R1       never reached (R7 would become FA)
     0xC00C,  # 10: CALL 12           depth 2, returns to 11
     0xC800,  # 11: RET               back to 8
     0x4BFF,  # 12: DELAY 1023        sample PC / status here
