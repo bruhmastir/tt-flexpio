@@ -129,7 +129,9 @@ module serial_unit (
     // Pin override outputs (active only during shift cycles)
     wire       data_bit = msb_first ? tx_sh[7] : tx_sh[0];
     wire       clk_bit  = (period_cnt >= mid);
-    wire [2:0] clk_pin  = target_pin + 3'd1; // Wraps 7 -> 0 automatically
+    // OUT_S clocks the pin above the data pin, IN_S the pin below, so MOSI = p, SCK = p+1, MISO = p+2
+	// share one clock pin (4-wire SPI, half duplex). Both wrap around 0..7.
+	wire [2:0] clk_pin  = is_in_s ? target_pin - 3'd1 : target_pin + 3'd1;
 
     always @(*) begin
         alt_sel = 8'd0;

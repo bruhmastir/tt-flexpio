@@ -148,6 +148,20 @@ module tt_um_bruhmastir_flexpio (
 		end
 	end
 
+	// Dedicated HALT replica flop for imem_raddr mux (reduces fanout/buffer chain)
+	wire halt_next = ui_in_sync1[7] || (!started && !halt_fall);
+
+	(* keep = "true" *) reg halt_imem_q;
+
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			halt_imem_q <= 1'b1; // Matches reset state: halt_pin || !started (since !0 == 1)
+		end else begin
+			halt_imem_q <= halt_next;
+		end
+	end
+
+
 	wire halt 		 =  halt_pin || !started;
 
 	wire strobe      =  ui_in_sync2[6];
@@ -212,7 +226,11 @@ module tt_um_bruhmastir_flexpio (
 	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
 
 	// Instruction memory
-	wire [ADDR_W-1:0] imem_raddr = halt ? load_addr : pc;
+	wire [ADDR_W-1:0] imem_raddr = halt_imem_q ? load_addr : pc;
+
+	`ifndef SYNTHESIS
+	always @(posedge clk) if (rst_n && halt_imem_q !== halt) $display("ERROR fetch_halt mismatch at %t", $time);
+	`endif
 
 
 	// ------------------------------------------------------------------------------------------------------------
