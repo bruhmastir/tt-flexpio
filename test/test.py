@@ -1,36 +1,483 @@
 # SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
+#
+# FlexPIO cocotb tests. They use ONLY the top-level pins (ui_in, uo_out, uio_*), never internal
+# signal names, so the same tests run on the RTL and on the gate-level netlist (GATES=yes).
+#
+# Ported from the Verilog testbenches in test/<name>/tb_<name>.v (loader, debug, serial).
+#
+# Pins: ui_in[7] HALT, ui_in[6] STROBE (toggle per byte), ui_in[5] RESUME, ui_in[4] LOAD (while halted)
+#       ui_in[4:3] debug view and ui_in[2:0] register number (while running)
+#       uo_out: debug view while running, readback byte while halted
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
-from cocotb.utils import get_sim_time  # <-- Import this
+from cocotb.triggers import ClockCycles, Timer
+
+SETTLE = 4  # inputs pass 2 sync flops + 1 edge flop: give every change 4 clocks to land
+
+V_PC, V_REG, V_PINS, V_STATUS = 0, 1, 2, 3
+
+
+class Host:
+    """Drives the chip the way the external host (e.g. the RP2040 on the TT demo board) would."""
+
+    def __init__(self, dut):
+        self.dut = dut
+        self.ui = 0
+        self.uio = 0
+        self.cyc = 0
+        self.errors = 0
+        self.checks = 0
+
+    # ---- clock and pins ----
+    async def clks(self, n=1):
+        """Wait n rising edges, then 1 ns more so reads see the settled values."""
+        await ClockCycles(self.dut.clk, n)
+        await Timer(1, unit="ns")
+        self.cyc += n
+
+    def _set_ui_bit(self, bit, v):
+        self.ui = (self.ui | (1 << bit)) if v else (self.ui & ~(1 << bit))
+        self.dut.ui_in.value = self.ui
+
+    def set_uio(self, value):
+        self.uio = value & 0xFF
+        self.dut.uio_in.value = self.uio
+
+    def set_uio_bit(self, bit, v):
+        self.set_uio((self.uio | (1 << bit)) if v else (self.uio & ~(1 << bit)))
+
+    def uo(self):
+        v = self.dut.uo_out.value
+        return v.to_unsigned() if v.is_resolvable else None
+
+    def pad(self):
+        """What the pads show: 8 chars, MSB first; 'z' where the chip does not drive."""
+        oe = str(self.dut.uio_oe.value)
+        out = str(self.dut.uio_out.value)
+        return "".join(o if e == "1" else "z" for e, o in zip(oe, out))
+
+    def pad_bit(self, i):
+        return self.pad()[7 - i]
+
+    # ---- host protocol ----
+    async def reset(self):
+        self.dut.ena.value = 1
+        self.ui = 0
+        self.dut.ui_in.value = 0
+        self.set_uio(0)
+        self.dut.rst_n.value = 0
+        await self.clks(5)
+        self.dut.rst_n.value = 1
+        await self.clks(2)
+
+    async def set_halt(self, v):
+        self._set_ui_bit(7, v)
+        await self.clks(SETTLE)
+
+    async def set_load(self, v):
+        self._set_ui_bit(4, v)
+        await self.clks(SETTLE)
+
+    def set_resume(self, v):
+        self._set_ui_bit(5, v)  # only sampled when HALT falls
+
+    async def set_view(self, view, reg=0):
+        self.ui = (self.ui & ~0x1F) | ((view & 3) << 3) | (reg & 7)
+        self.dut.ui_in.value = self.ui
+        await self.clks(SETTLE)
+
+    async def send_byte(self, b):
+        self.set_uio(b)
+        self._set_ui_bit(6, not (self.ui >> 6) & 1)
+        await self.clks(SETTLE)
+
+    async def send_word(self, w):
+        await self.send_byte(w >> 8)
+        await self.send_byte(w & 0xFF)
+
+    async def read_byte(self):
+        b = self.uo()
+        self._set_ui_bit(6, not (self.ui >> 6) & 1)
+        await self.clks(SETTLE)
+        return b
+
+    async def read_word(self):
+        hi = await self.read_byte()
+        lo = await self.read_byte()
+        return None if hi is None or lo is None else (hi << 8) | lo
+
+    async def load(self, prog, addr=0, verify=True):
+        """Halted: load prog at addr, then (optionally) read it back and check it."""
+        await self.set_load(1)
+        await self.send_byte(addr)
+        for w in prog:
+            await self.send_word(w)
+        await self.set_load(0)
+        if verify:
+            for w in prog:
+                self.check(f"readback @{addr:02x}", await self.read_word(), w, 16)
+
+    async def run(self, view=V_PC, reg=0, resume=0):
+        """Pick the debug view while still halted, then release HALT."""
+        await self.set_view(view, reg)
+        self.set_resume(resume)
+        await self.set_halt(0)
+
+    async def wait_for(self, cond, limit, what):
+        """Poll once per clock until cond() is true. Returns the number of clocks waited."""
+        for n in range(limit):
+            if cond():
+                return n
+            await self.clks(1)
+        raise AssertionError(f"timeout after {limit} clocks waiting for {what}")
+
+    def busy(self):
+        v = self.uo()
+        return v is not None and (v >> 5) & 1 == 1
+
+    # ---- checking ----
+    def check(self, name, got, expected, width=8):
+        self.checks += 1
+        digits = width // 4
+        if got == expected:
+            self.dut._log.info(f"PASS  {name}: {got:0{digits}x}")
+        else:
+            g = "x" if got is None else f"{got:0{digits}x}"
+            self.dut._log.error(f"FAIL  {name}: got {g}, expected {expected:0{digits}x}")
+            self.errors += 1
+
+    def check_pad(self, name, expected):
+        self.checks += 1
+        got = self.pad()
+        if got == expected:
+            self.dut._log.info(f"PASS  {name}: pad={got}")
+        else:
+            self.dut._log.error(f"FAIL  {name}: pad={got}, expected {expected}")
+            self.errors += 1
+
+    def summary(self):
+        self.dut._log.info(f"--- {self.checks} checks, {self.errors} failed")
+        assert self.errors == 0, f"{self.errors} check(s) failed"
+
+
+async def start(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    h = Host(dut)
+    await h.reset()
+    return h
+
+
+# --------------------------------------------------------------------------------------------------
+# Loader: load, read back, non-zero start address, address-only load, pads released while halted,
+# run, halt + RESUME = 1 (continue), halt + RESUME = 0 (restart). Ported from tb_loader.v.
+# --------------------------------------------------------------------------------------------------
+PROG_LOADER_A = [
+    0x84A5,  # 0: LDI  R4, A5
+    0x810F,  # 1: LDI  R1, 0F
+    0x2884,  # 2: OUT_P R4, R1     pins 3:0 = 0101
+    0x4BFF,  # 3: DELAY 1023       1024 cycles in total
+    0x845A,  # 4: LDI  R4, 5A
+    0x2884,  # 5: OUT_P R4, R1     pins 3:0 = 1010
+    0xD006,  # 6: JMP  6
+]
+PROG_LOADER_B = [0x1234, 0xABCD, 0xBEEF]  # at 0x40, never executed
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start FlexPIO Multi-Instruction Simulation")
+async def test_loader(dut):
+    h = await start(dut)
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
+    dut._log.info("--- load program A at 0, read back")
+    await h.set_halt(1)
+    await h.load(PROG_LOADER_A, 0x00)
 
-    # Initialize signals & Reset
-    dut._log.info("Applying Reset")
-    dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    
-    # Release reset
-    dut.rst_n.value = 1
-    dut._log.info("Reset released, stepping through instructions...")
+    dut._log.info("--- load program B at 0x40, read back")
+    await h.load(PROG_LOADER_B, 0x40)
 
-    # Monitor pins across multiple execution cycles
-    for step in range(35):
-        await ClockCycles(dut.clk, 10)
-        current_time = get_sim_time(unit='ns')
-        dut._log.info(f"Time {current_time} ns: uio_out = {bin(dut.uio_out.value)}, uio_oe = {bin(dut.uio_oe.value)}")
+    dut._log.info("--- address-only load: program A must be intact")
+    await h.set_load(1)
+    await h.send_byte(0x00)
+    await h.set_load(0)
+    for w in PROG_LOADER_A:
+        h.check("A still intact", await h.read_word(), w, 16)
 
-    assert True
+    h.check_pad("halted: all pins released", "zzzzzzzz")
+
+    dut._log.info("--- run from 0")
+    await h.run(V_PC, resume=0)
+    await h.clks(20)
+    h.check_pad("running, first OUT_P", "zzzz0101")
+
+    dut._log.info("--- halt late in the DELAY, RESUME = 1 (continue)")
+    await h.clks(880)
+    await h.set_halt(1)
+    h.check_pad("halted mid-run: pins released", "zzzzzzzz")
+    await h.clks(50)
+    h.set_resume(1)
+    await h.set_halt(0)
+    h.check_pad("released: pins restored", "zzzz0101")
+    await h.clks(300)
+    h.check_pad("continued: second OUT_P reached", "zzzz1010")
+
+    dut._log.info("--- halt, RESUME = 0 (restart from 0)")
+    await h.set_halt(1)
+    h.set_resume(0)
+    await h.set_halt(0)
+    await h.clks(300)
+    h.check_pad("restarted: back at first OUT_P", "zzzz0101")
+    await h.clks(1000)
+    h.check_pad("restarted: DELAY done again", "zzzz1010")
+
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Debug views + ALU + CALL/RET + halt not repeating side effects. Ported from tb_debug.v.
+# --------------------------------------------------------------------------------------------------
+PROG_DEBUG = [
+    0x8105,  #  0: LDI  R1, 05
+    0x8203,  #  1: LDI  R2, 03
+    0xA328,  #  2: ADD  R3, R1, R2   08
+    0xAC28,  #  3: SUB  R4, R1, R2   02
+    0xB528,  #  4: AND  R5, R1, R2   01
+    0xBE28,  #  5: OR   R6, R1, R2   07
+    0x9728,  #  6: XOR  R7, R1, R2   06
+    0xC00A,  #  7: CALL 10           depth 1, returns to 8
+    0xD008,  #  8: JMP  8            park
+    0x9720,  #  9: NOT  R7, R1       never reached (R7 would become FA)
+    0xC00C,  # 10: CALL 12           depth 2, returns to 11
+    0xC800,  # 11: RET               back to 8
+    0x4BFF,  # 12: DELAY 1023        sample PC / status here
+    0xC800,  # 13: RET               back to 11
+]
+DEBUG_REGS = [0x00, 0x05, 0x03, 0x08, 0x02, 0x01, 0x07, 0x06]
+
+
+@cocotb.test()
+async def test_debug_views(dut):
+    h = await start(dut)
+
+    await h.set_halt(1)
+    await h.load(PROG_DEBUG)
+
+    dut._log.info("--- inside the DELAY at 12, two CALLs deep")
+    await h.run(V_PC)
+    await h.clks(100)
+    h.check("PC view: stalled at 12", h.uo(), 0x80 | 12)
+    await h.set_view(V_STATUS)
+    h.check("status: DELAY stall, depth 2", h.uo(), 0b1000_1000)
+
+    dut._log.info("--- after the DELAY and both RETs: parked at 8")
+    await h.clks(1100)
+    h.check("status: no stall, depth 0", h.uo(), 0x00)
+    await h.set_view(V_PC)
+    h.check("PC view: running at 8", h.uo(), 8)
+
+    dut._log.info("--- register view")
+    for r, expected in enumerate(DEBUG_REGS):
+        await h.set_view(V_REG, r)
+        h.check(f"R{r}", h.uo(), expected)
+
+    dut._log.info("--- pin view")
+    h.set_uio(0x3C)
+    await h.set_view(V_PINS)
+    h.check("pin view 3C", h.uo(), 0x3C)
+    h.set_uio(0xA5)
+    await h.clks(SETTLE)
+    h.check("pin view A5", h.uo(), 0xA5)
+
+    dut._log.info("--- halting switches uo_out back to readback")
+    # LOAD (= view bit 1) is already 1 from the pin view, so halting goes straight into load mode
+    await h.set_halt(1)
+    await h.send_byte(12)
+    h.check("halted: readback mem[12] high byte", h.uo(), 0x4B)
+
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Halt must not repeat side effects: halting on an ADD for many cycles adds only once.
+# (Pin-level version of tb_pins.v.)
+# --------------------------------------------------------------------------------------------------
+PROG_HALT_ADD = [
+    0x810F,  # 0: LDI  R1, 0F
+    0x8500,  # 1: LDI  R5, 00
+    0x4BFF,  # 2: DELAY 1023        halt in here
+    0xA5A4,  # 3: ADD  R5, R5, R1   R5 = 0F, exactly once
+    0xD004,  # 4: JMP  4
+]
+
+
+@cocotb.test()
+async def test_halt_no_repeat(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(PROG_HALT_ADD)
+    await h.run(V_REG, 5)
+    await h.clks(500)
+    h.check("R5 before the ADD", h.uo(), 0x00)
+    # While halted, the decoder sees mem[load_addr] (imem_raddr = halt ? load_addr : pc), not the
+    # instruction at the PC. Point the loader at the ADD (address-only load to 3) so that, if halt did
+    # not gate side effects, the ADD would run on every halted cycle.
+    await h.set_halt(1)
+    await h.set_load(1)
+    await h.send_byte(3)
+    await h.set_load(0)
+    h.check("halted: readback shows the ADD high byte", h.uo(), 0xA5)
+    await h.clks(100)
+    await h.set_view(V_REG, 5)
+    h.set_resume(1)
+    await h.set_halt(0)
+    h.check("R5 unchanged by 100+ halted cycles on the ADD", h.uo(), 0x00)
+    await h.clks(1000)
+    h.check("R5 = 0F after the ADD runs once", h.uo(), 0x0F)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Serial unit: OUT_S / IN_S / RATE. Ported from tb_serial.v.
+# The transfer start is found through the status view: uo_out[5] = serial busy (1 cycle after the unit).
+# --------------------------------------------------------------------------------------------------
+N = 8
+PROG_SERIAL = [
+    0x8600,  #  0: LDI   R6, 00
+    0x8708,  #  1: LDI   R7, 08
+    0x60DC,  #  2: RATE  R6, R7              N = 8
+    0x81A5,  #  3: LDI   R1, A5
+    0x380B,  #  4: OUT_I pins 0,1,3 = 0      data and clock pins idle low
+    0x2100,  #  5: OUT_S R1, pin0, 8, LSB    UART-style
+    0x2103,  #  6: OUT_S R1, pin0, 8, MSB+C  SPI mode 0, clock on pin 1
+    0x8216,  #  7: LDI   R2, 16
+    0x2217,  #  8: OUT_S R2, pin0, 5, MSB+C  10110
+    0x1B40,  #  9: IN_S  R3, pin2, 8, LSB    host sends 3C
+    0x1C57,  # 10: IN_S  R4, pin2, 5, MSB+C  clock on pin 3, host sends 01101
+    0xD00B,  # 11: JMP   11
+]
+
+
+async def capture_on_rising(h, data_pin, clk_pin, nbits, limit=2000):
+    """SPI master check: sample data_pin each time clk_pin rises (MSB first)."""
+    value, prev = 0, h.pad_bit(clk_pin)
+    for _ in range(nbits):
+        while True:
+            await h.clks(1)
+            now = h.pad_bit(clk_pin)
+            rose = prev == "0" and now == "1"
+            prev = now
+            if rose:
+                break
+            limit -= 1
+            assert limit > 0, "no SPI clock edge"
+        value = (value << 1) | (1 if h.pad_bit(data_pin) == "1" else 0)
+    return value
+
+
+@cocotb.test()
+async def test_serial(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(PROG_SERIAL)
+    await h.run(V_STATUS)
+
+    dut._log.info("--- OUT_S A5, LSB first, no clock (UART-style)")
+    await h.wait_for(h.busy, 200, "OUT_S start")
+    t_rise = h.cyc
+    await h.clks(3)  # rise + 3 = middle of bit 0
+    cap = 0
+    for k in range(8):
+        cap |= (1 if h.pad_bit(0) == "1" else 0) << k
+        h.check("clock pin idle low during unclocked TX", int(h.pad_bit(1) == "1"), 0)
+        if k < 7:
+            await h.clks(N)
+    h.check("UART TX byte", cap, 0xA5)
+    await h.wait_for(lambda: not h.busy(), 200, "OUT_S end")
+    h.check("busy cycles = 8 x N", h.cyc - t_rise, 8 * N, 16)
+
+    dut._log.info("--- OUT_S A5, MSB first, SPI clock on pin 1")
+    h.check("SPI TX byte", await capture_on_rising(h, 0, 1, 8), 0xA5)
+    await h.wait_for(lambda: not h.busy(), 200, "SPI TX end")
+    await h.clks(1)
+    h.check("clock back to idle low", int(h.pad_bit(1) == "1"), 0)
+
+    dut._log.info("--- OUT_S 5 bits (10110), MSB first, clock")
+    h.check("SPI TX 5 bits", await capture_on_rising(h, 0, 1, 5), 0x16)
+
+    dut._log.info("--- IN_S 8 bits LSB first (host sends 3C)")
+    rx_a = 0x3C
+    h.set_uio_bit(2, rx_a & 1)
+    await h.wait_for(lambda: not h.busy(), 200, "5-bit TX end")
+    await h.wait_for(h.busy, 200, "IN_S start")
+    await h.clks(N - 2)  # change each bit 2 cycles before its boundary
+    for k in range(1, 8):
+        h.set_uio_bit(2, (rx_a >> k) & 1)
+        if k < 7:
+            await h.clks(N)
+
+    dut._log.info("--- IN_S 5 bits MSB first, clock on pin 3 (host is an SPI mode 0 slave)")
+    rx_b = 0b01101
+    await h.wait_for(lambda: not h.busy(), 200, "IN_S 8 end")
+    h.set_uio_bit(2, (rx_b >> 4) & 1)
+    await h.wait_for(h.busy, 200, "IN_S 5 start")
+    prev = h.pad_bit(3)
+    k = 3
+    while k >= 0:
+        await h.clks(1)
+        now = h.pad_bit(3)
+        if prev == "1" and now == "0":  # slave shifts on the falling edge
+            h.set_uio_bit(2, (rx_b >> k) & 1)
+            k -= 1
+        prev = now
+    await h.wait_for(lambda: not h.busy(), 200, "IN_S 5 end")
+    await h.clks(4)
+
+    await h.set_view(V_REG, 3)
+    h.check("R3 = IN_S LSB 8 bits", h.uo(), 0x3C)
+    await h.set_view(V_REG, 4)
+    h.check("R4 = IN_S MSB 5 bits", h.uo(), 0x0D)
+    await h.set_view(V_PC)
+    h.check("parked at 11", h.uo(), 11)
+
+    h.summary()
+
+
+PROG_SERIAL_SLOW = [
+    0x8600,  # 0: LDI R6, 00
+    0x8700,  # 1: LDI R7, 00
+    0x60DC,  # 2: RATE R6, R7          N = 0 -> 65536 clocks per bit
+    0x3801,  # 3: OUT_I pin0 = 0
+    0x8101,  # 4: LDI R1, 01
+    0x2104,  # 5: OUT_S R1, pin0, 1    one bit
+    0xD006,  # 6: JMP 6
+]
+
+
+@cocotb.test()
+async def test_serial_slow_halt(dut):
+    """N = 0 (65536 clocks per bit), halted 200 cycles mid-bit, continued with RESUME = 1."""
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(PROG_SERIAL_SLOW)
+    await h.run(V_STATUS)
+
+    await h.wait_for(h.busy, 200, "OUT_S start")
+    t_rise = h.cyc
+    await h.clks(1000)
+    h.check("pin 0 drives the 1 bit", int(h.pad_bit(0) == "1"), 1)
+    h.set_resume(1)
+    h._set_ui_bit(7, 1)  # halt for exactly 200 cycles (both edges see the same sync delay)
+    await h.clks(100)
+    h.check_pad("all pads released while halted", "zzzzzzzz")
+    await h.clks(100)
+    h._set_ui_bit(7, 0)
+    await h.clks(8)
+    h.check("still busy after resume", int(h.busy()), 1)
+    h.check("pin 0 still drives 1", int(h.pad_bit(0) == "1"), 1)
+
+    await h.clks(65536 - 1000 - 200)  # skip most of the bit in one go, then poll
+    await h.wait_for(lambda: not h.busy(), 2000, "OUT_S end")
+    h.check("busy cycles = 65536 + 200 halted", h.cyc - t_rise, 65536 + 200, 20)
+    await h.clks(1)
+    h.check("pin 0 back to OUT_I level 0", int(h.pad_bit(0) == "1"), 0)
+    h.summary()

@@ -184,6 +184,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-02, Claude: serial-unit decisions write-up and `serial_unit.v` spec in these notes (design agreed with the user: bit-order and SPI-clock flags, mid-bit sampling, I2C in firmware with a hardware option later). RTL to be written by the user.
   - 2026-12-02, user: `src/serial_unit.v` (from the spec; added the 17-bit `mid` overflow guard), `serial_flags` decoder output, `project.v` hookup, `info.yaml` source list. Claude reviewed it (found the decoder still blocking the IN_S register write, and `rx_data` used before its declaration; user fixed both).
   - 2026-12-02, Claude: `test/serial/tb_serial.v` (34 pin-level checks: UART-style TX/RX, SPI mode 0 TX/RX in both bit orders, 5-bit transfers, busy = count x N, N = 0 with a 200-cycle halt mid-bit and RESUME = 1, pads released while halted), `serial_unit.v` added to `test/run.sh`. Shown to fail on four broken copies (sampling at count 0, no done cycle, no MSB alignment, halt not freezing).
+  - 2026-12-02, Claude: cocotb port in `test/test.py` (5 tests, pins only, so the TT gate-level test can run them): loader, debug views, halt-does-not-repeat, serial, serial N = 0 with halt. Shown to fail on broken copies. Found that while halted the decoder sees `mem[load_addr]`, not the PC's instruction, so the halt test now points the loader at the ADD; the old `tb_pins.v` halt check did not really exercise the gate.
 
 ## Program loader (protocol decided 2026-12-01)
 
