@@ -688,3 +688,126 @@ async def test_spi_read(dut):
     await h.set_view(V_REG, 3)
     h.check("R3 = reply byte 1", h.uo(), SPI_REPLY[1])
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# I2C: run test/assembling/i2c_rw.asm (firmware I2C master, pins 0 SDA, 1 SCL, open-drain).
+# The host models the bus (pull-ups: a line is low if the chip or the slave pulls it low) and a slave
+# at address 0x50 holding one byte. The slave stretches SCL once, after the first ACK.
+# Checks: write and read data, ACKs, START/STOP count, open-drain (chip never drives a 1), SDA only
+# changing while SCL is low (except START/STOP), and fast-mode SCL timing.
+# --------------------------------------------------------------------------------------------------
+I2C_ADDR = 0x50
+I2C_STRETCH = 300        # cycles the slave holds SCL low after the first ACK
+
+
+async def i2c_bus(h, log, stop, stored=0x00):
+    dut = h.dut
+    s = dict(state="idle", cnt=0, byte=0, nxt=None, sda_low=False, scl_hold=0, stretched=False)
+    prev_sda = prev_scl = 1
+    t = 0
+    t_scl = 0                               # cycle of the last SCL edge
+    while not stop[0]:
+        await ClockCycles(dut.clk, 1)
+        await Timer(1, unit="ns")
+        t += 1
+        oe, out = str(dut.uio_oe.value), str(dut.uio_out.value)
+        chip_low = lambda p: oe[7 - p] == "1" and out[7 - p] == "0"
+        for p in (0, 1):
+            if oe[7 - p] == "1" and out[7 - p] == "1":
+                log["drove_high"] += 1
+        if s["scl_hold"] > 0:
+            s["scl_hold"] -= 1
+        sda = 0 if chip_low(0) or s["sda_low"] else 1
+        scl = 0 if chip_low(1) or s["scl_hold"] > 0 else 1
+        h.set_uio((h.uio & ~0x03) | (scl << 1) | sda)
+
+        if scl == 1 and prev_scl == 1 and sda != prev_sda:
+            if sda == 0:
+                log["starts"] += 1
+                s.update(state="addr", cnt=0, byte=0, sda_low=False)
+            else:
+                log["stops"] += 1
+                s.update(state="idle", sda_low=False)
+        elif scl != prev_scl:
+            width = t - t_scl
+            if t_scl and log["starts"]:
+                log["high" if prev_scl else "low"].append(width)
+            t_scl = t
+            if scl == 1:                    # rising edge: receive a bit
+                if s["state"] in ("addr", "write"):
+                    s["byte"] = (s["byte"] << 1) | sda
+                    s["cnt"] += 1
+                elif s["state"] == "master_ack":
+                    log["master_nack"] = sda
+                    s["state"] = "wait_stop"
+            else:                           # falling edge: slave changes SDA
+                st = s["state"]
+                if st in ("addr", "write") and s["cnt"] == 8:
+                    b = s["byte"]
+                    if st == "addr":
+                        log["addr"].append(b)
+                        if b >> 1 != I2C_ADDR:
+                            s["state"] = "idle"           # not our address: no ACK
+                        else:
+                            s["nxt"] = "read" if b & 1 else "write"
+                    else:
+                        log["written"].append(b)
+                        stored = b
+                        s["nxt"] = "write"
+                    if s["state"] != "idle":
+                        s.update(state="ack", sda_low=True)
+                elif st == "ack":
+                    s["sda_low"] = False
+                    if not s["stretched"]:
+                        s.update(stretched=True, scl_hold=I2C_STRETCH)
+                    if s["nxt"] == "read":
+                        s.update(state="read", cnt=0, sda_low=not (stored >> 7) & 1)
+                    else:
+                        s.update(state="write", cnt=0, byte=0)
+                elif st == "read":
+                    s["cnt"] += 1
+                    if s["cnt"] < 8:
+                        s["sda_low"] = not (stored >> (7 - s["cnt"])) & 1
+                    else:
+                        s.update(state="master_ack", sda_low=False)
+        if scl == 1 and prev_scl == 1 and sda != prev_sda and s["state"] not in ("addr", "idle", "wait_stop"):
+            log["sda_glitch"] += 1          # SDA moved while SCL high outside START/STOP
+        prev_sda, prev_scl = sda, scl
+    log["stored"] = stored
+
+
+@cocotb.test()
+async def test_i2c(dut):
+    h = await start(dut)
+    prog = assemble_file("i2c_rw.asm")
+    await h.set_halt(1)
+    await h.load(prog)
+    h.set_uio(0x03)                                   # pull-ups: both lines high
+    log = dict(drove_high=0, starts=0, stops=0, addr=[], written=[], high=[], low=[],
+               sda_glitch=0, master_nack=None)
+    stop = [False]
+    bus = cocotb.start_soon(i2c_bus(h, log, stop))
+    await h.run(V_PC)
+    await h.wait_for(lambda: log["stops"] == 2, 20000, "two STOP conditions")
+    await h.clks(200)
+    stop[0] = True
+    await bus
+
+    h.check("START conditions", log["starts"], 2)
+    h.check("address byte 1 (write)", log["addr"][0] if log["addr"] else 0, 0xA0)
+    h.check("address byte 2 (read)", log["addr"][1] if len(log["addr"]) > 1 else 0, 0xA1)
+    h.check("slave received data", log["written"][0] if log["written"] else 0, 0x3C)
+    h.check("master NACKed the last read byte", log["master_nack"] or 0, 1)
+    h.check("cycles the chip drove a line high (open-drain)", log["drove_high"], 0, 16)
+    h.check("SDA changes while SCL high (not START/STOP)", log["sda_glitch"], 0)
+    lows = [w for w in log["low"] if w < I2C_STRETCH]  # the stretched low is checked below
+    dut._log.info(f"SCL low {min(lows)}..{max(lows)}, high {min(log['high'])}..{max(log['high'])} cycles")
+    h.check("SCL low >= 1.3 us (78 cycles)", int(min(lows) >= 78), 1)
+    h.check("SCL high >= 0.6 us (36 cycles)", int(min(log["high"]) >= 36), 1)
+    h.check("one stretched low >= stretch time", int(max(log["low"]) >= I2C_STRETCH), 1)
+    await h.set_view(V_REG, 1)
+    h.check("R1 = byte read back", h.uo(), 0x3C)
+    await h.set_view(V_REG, 6)
+    h.check("R6 = 0 (all ACKed)", h.uo(), 0)
+    h.summary()

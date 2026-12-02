@@ -33,34 +33,34 @@ project:
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "REG_SEL0: register number bit 0 (debug view 01)"
+  ui[1]: "REG_SEL1: register number bit 1"
+  ui[2]: "REG_SEL2: register number bit 2"
+  ui[3]: "VIEW0: debug view select bit 0"
+  ui[4]: "VIEW1 while running / LOAD while halted (1 = write, 0 = readback)"
+  ui[5]: "RESUME: 1 = continue, 0 = restart at 0 when HALT falls"
+  ui[6]: "STROBE: host toggles once per loader byte"
+  ui[7]: "HALT: 1 = halt the core and enable the loader"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "DEBUG0: debug view (running) / readback byte bit 0 (halted)"
+  uo[1]: "DEBUG1: debug view (running) / readback byte bit 1 (halted)"
+  uo[2]: "DEBUG2: debug view (running) / readback byte bit 2 (halted)"
+  uo[3]: "DEBUG3: debug view (running) / readback byte bit 3 (halted)"
+  uo[4]: "DEBUG4: debug view (running) / readback byte bit 4 (halted)"
+  uo[5]: "DEBUG5: debug view (running) / readback byte bit 5 (halted)"
+  uo[6]: "DEBUG6: debug view (running) / readback byte bit 6 (halted)"
+  uo[7]: "DEBUG7: debug view (running) / readback byte bit 7 (halted)"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "GPIO0: core pin 0 (running) / loader data bit 0 (halted)"
+  uio[1]: "GPIO1: core pin 1 (running) / loader data bit 1 (halted)"
+  uio[2]: "GPIO2: core pin 2 (running) / loader data bit 2 (halted)"
+  uio[3]: "GPIO3: core pin 3 (running) / loader data bit 3 (halted)"
+  uio[4]: "GPIO4: core pin 4 (running) / loader data bit 4 (halted)"
+  uio[5]: "GPIO5: core pin 5 (running) / loader data bit 5 (halted)"
+  uio[6]: "GPIO6: core pin 6 (running) / loader data bit 6 (halted)"
+  uio[7]: "GPIO7: core pin 7 (running) / loader data bit 7 (halted)"
 
 # Do not change!
 yaml_version: 6
