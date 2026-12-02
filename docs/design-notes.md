@@ -163,6 +163,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
 - **Before the rewrite** (October 2026): Gemini helped explain concepts and with scaffolding.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
+  - 2026-12-02, Claude: updated `README.md` again (serial unit, assembler and UART example, cocotb and serial tests, hardening status).
   - 2026-12-02, Claude: rewrote `README.md` for the current design (pinout, loader protocol, debug view, ISA table, tests, hardening results, AI-use note).
   - 2026-12-02, user: registered `uo_out` (timing fix for 60 MHz) and made the core start halted after reset (`started` flag, `halt = halt_pin || !started`); set `clock_hz` 60 MHz and `CLOCK_PERIOD` 16.7 ns. Claude analysed the first hardening run, proposed both fixes, reviewed them, and updated `tb_pins`/`tb_stall` (start-up HALT pulse; RESUME = 1 for the mid-delay halt).
   - 2026-12-01, user: gated the loader LOAD-edge branches with halt so debug-view changes while running are ignored (first attempt made the strobe branch unreachable; caught by the loader and debug tests, Claude explained the `else if` cause).

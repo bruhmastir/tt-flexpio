@@ -1,33 +1,18 @@
-# =====================================================================
-# FlexPIO Comprehensive End-to-End Test Program
-# Exercises: Single-pin toggles, multi-pin masks, upper/lower nibbles, 
-#            precise wait intervals, and rapid state transitions.
-# =====================================================================
+; FlexPIO example: UART transmit, 115200 baud 8N1 at 60 MHz, sends 'H' (0x48) forever on pin 0.
+; Assemble:  python3 assembler.py test_program.asm test_program.hex
+; (Not yet run on the chip or in a test; the timing comments show the intent.)
 
-# --- Phase 1: Single Pin Basic Toggle (Pin 0) ---
-SET 0b00000001 1    # Turn Pin 0 HIGH
-WAIT 10             # Hold HIGH for 10 cycles
-SET 0b00000001 0    # Turn Pin 0 LOW
-WAIT 1             # Hold LOW for 10 cycles
+.equ TX, 0
 
-# --- Phase 2: Multi-Pin Simultaneous Activation (Pins 0, 1, 2) ---
-SET 0b00000111 1    # Drive Pins 0, 1, and 2 HIGH simultaneously
-WAIT 25             # Hold for 25 cycles
-SET 0b00000111 0    # Clear Pins 0, 1, and 2
-WAIT 15             # Quiet gap
+        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit (60 MHz / 115200)
+        LDI   R7, 0x09
+        RATE  R6, R7
+        OUT_I 1, 0x01           ; TX idles high
+        LDI   R1, 0x48          ; 'H'
 
-# --- Phase 3: Upper Nibble / High-Pin Mask Test (Pins 4, 5, 6, 7) ---
-SET 0b11110000 1    # Drive upper nibble HIGH
-WAIT 50             # Long delay (50 cycles) to test extended wait timer counts
-SET 0b11110000 0    # Clear upper nibble
-WAIT 20             # Quiet gap
-
-# --- Phase 4: Rapid State Transitions (Protocol Handshake Style) ---
-SET 0b01010101 1    # Set even pins high (0, 2, 4, 6)
-WAIT 5              # Short pulse
-SET 0b10101010 1    # Set odd pins high (1, 3, 5, 7)
-WAIT 5              # Short pulse
-
-# --- Phase 5: Clean Exit / Idle State ---
-SET 0b11111111 0    # Ensure all pins are driven LOW
-WAIT 100            # Final idle window before test wrap-up
+loop:   OUT_I 0, 0x01           ; start bit: OUT_I (1) + DELAY (519) + OUT_S setup (1) = 521 cycles
+        DELAY 519
+        OUT_S R1, TX, 8         ; 8 data bits, LSB first, 521 cycles each
+        OUT_I 1, 0x01           ; stop bit
+        DELAY 519               ; + OUT_I + JMP = 521 cycles
+        JMP   loop
