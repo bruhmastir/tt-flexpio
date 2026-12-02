@@ -4,5 +4,26 @@
   "[verilog]": {
     "editor.insertSpaces": false,
     "editor.tabSize": 4
-  }
+  },
+  "files.watcherExclude": {
+    "**/tt/**": true,
+    "**/.git/objects/**": true,
+    "**/sim_build/**": true,
+    "**/*.vcd": true,
+    "**/*.fst": true,
+    "**/*.vvp": true,
+    "**/__pycache__/**": true
+  },
+  "search.exclude": {
+    "**/tt": true,
+    "**/sim_build": true,
+    "**/*.vcd": true,
+    "**/*.vvp": true
+  },
+  "files.exclude": {
+    "**/*.vvp": true,
+    "**/__pycache__": true
+  },
+  "git.autoRepositoryDetection": "openEditors",
+  "extensions.autoUpdate": false
 }
