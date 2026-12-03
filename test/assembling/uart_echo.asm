@@ -31,6 +31,6 @@ loop:   WAIT  R4, R5            ; start bit: wait for RX low
         OUT_I 0, 0x01           ; echo: start bit (OUT_I + DELAY 519 + OUT_S setup = 521 cycles)
         DELAY 519
         OUT_S R1, TX, 8
-        OUT_I 1, 0x01           ; stop bit (+ DELAY + JMP; WAIT then keeps TX high while idle)
-        DELAY 519
+        OUT_I 1, 0x01           ; stop bit: OUT_I (1) + DELAY (518) + JMP (2) = 521 cycles, then WAIT keeps TX high while idle
+        DELAY 518
         JMP   loop
