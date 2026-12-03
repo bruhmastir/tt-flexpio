@@ -191,7 +191,9 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-02, Claude: filled the `info.yaml` pinout from the agreed pinout table.
   - 2026-12-02, user: `IN_S` clock on data pin − 1 in `serial_unit.v` (option C, for 4-wire SPI). Claude proposed the options and the line, then updated `test_serial`/`tb_serial.v` for the new clock pin, moved `spi_read.asm` to the two-pin 3-wire wiring, wrote `spi_4wire.asm` and `test_spi_4wire`, and added time limits (a cocotb loop bound and a 50 ms watchdog in `tb_serial.v`) after the old test hung waiting for clock edges that no longer came. All three SPI tests fail on the old `+1` rule.
   - 2026-12-02, Claude: drafted `docs/info.md` (TT datasheet: how it works, pinout, loading, example programs, external hardware), updated `README.md` (SPI, I2C, tests, hardening table), and drafted `docs/writeup-draft.md` for the user to rewrite.
+  - 2026-12-02, Claude: wrote the v2 draft spec (dual core, shared SRAM, 2-stage pipeline, pin controller, mailbox instructions) from decisions made with the user; checked the IHP SRAM macros (sizes, ports, CMOS5L link).
   - 2026-12-02, user: timing fixes from the second hardening run's critical path (HALT → fetch mux → 128:1 read → decode → pin override → `uio_out`): registered `uio_out`/`uio_oe`, and a replica flop `halt_imem_q` (D = `ui_in_sync1[7] || !(started || halt_fall)`) that drives only the `imem_raddr` mux. Claude analysed the timing report, proposed both fixes and the simulation equality check, and showed the check fires on a one-cycle-late version.
+  - 2026-12-03, Claude: completed the v2 spec from decisions the user made (fixed 2-cycle jumps, per-sender 9-bit mailboxes, per-core halt, memory controller with host-set write-protect ranges, bypass and priority, config writes through `ui[3]`), and wrote the build order and test plan.
 
 ## Program loader (protocol decided 2026-12-01)
 
@@ -346,6 +348,138 @@ GDS passed: DRC 0, LVS match, 0 antenna violations, 0 setup/hold violations, uti
 - **WARNING: timing margin is extremely tight.** 0.56 ns is about 3 % of the clock period at the slow corner. Before adding ANY logic (hardware I2C, new opcodes, wider compares, more debug muxing), check what it adds to the critical path, and re-run the GDS flow after every RTL change. Fallback if it breaks: 50 MHz (`CLOCK_PERIOD` 20), which costs UART/SPI rates nothing important (only RATE values change).
 - 9 max-slew warnings in the slow corner, all on one net (driver `_13272_/Y`, about 8 loads, 3.04 ns vs 2.51 ns limit). Not a timing failure; TT precheck does not check slew. Possible fix later: lower `MAX_FANOUT` or let resizer buffer it.
 - 165 max-fanout warnings, all clock-tree leaf buffers (16-18 flops each vs a soft limit of 8). Expected from CTS; ignore.
+
+## v2: dual core, shared SRAM, pipeline (spec, decided 2026-12-03)
+
+Work happens on a `dual-core` branch. Tag `v1-single-core` first: that is the fallback submission.
+Merge only if v2 passes GDS, the gate-level test and the full test suite (checkpoint around 2027-01-01).
+
+### Memory
+- **Size and read timing:** 256 x 16, shared by both cores, in an `imem` wrapper with a synchronous read (the address goes in on a clock edge, the data comes out after it).
+- **Two build options:**
+  - `USE_SRAM = 1`: the IHP macro `RM_IHPSG13_2P_256x16_c2_bm_bist` (dual port, 420 x 137 µm, about 1.8 tiles). The CMOS5L PDK links to the SG13G2 SRAM library, and the macro uses only Metal1-4.
+  - `USE_SRAM = 0`: flip-flops with the same cycle behaviour (`ADDR_W` 7 if area or timing needs it).
+- **Ports:** one per core. Port A belongs to core 0 and port B to core 1. Each core fetches and `STORE`s through its own port, so one core never takes a cycle from the other.
+- **Host loader:** writes through the port of a core that is halted, and only then.
+- **Macro tie-offs:** `BIST_EN` = 0 and the other BIST inputs 0, `BM` = all ones. Gate-level simulation uses the PDK behavioural model.
+- **Open:** confirm with Tiny Tapeout that CMOS5L user projects may use the SRAM macros (the user is asking on Discord).
+
+### Memory controller (in the `imem` wrapper)
+- **Write-protect range per core:** a low and a high 8-bit bound.
+  - A `STORE` outside its core's range is dropped and sets that core's sticky **protection fault** bit. It does not stall, so timing stays exact.
+  - Only the host sets the ranges, while that core is halted. Programs cannot change them, so a buggy program cannot unlock itself.
+  - Host loading ignores the ranges.
+- **Read during write** (one core reads address X while the other writes X): **bypass.** An 8-bit address compare feeds the new data straight to the reader, the same result as if the write had come first.
+- **Two writes to one address in the same cycle:** only possible if the host made the ranges overlap.
+  - The core with **priority** wins, and the other write is dropped.
+  - A sticky **collision** bit is set.
+  - Priority is a host-set config register (1 bit for 2 cores, 3 bits for 8).
+- **No case stalls a core.** Stalling on the other core's memory access would make one program's timing depend on the other.
+- **Timing watch:** the bypass mux sits before the instruction register. Check it in the first GDS run.
+
+### 2-stage pipeline (fetch, execute)
+- **Fetch:** the core always fetches PC + 1.
+- **Jump-type instructions** (`JMP`, `CALL`, `RET`, `JMPA`, `JMPB`) **always take 2 cycles, taken or not.** Everything else takes 1 cycle (plus any stall).
+  - So timing never depends on data: both sides of a branch cost the same.
+  - A loop with an unknown number of turns is still exact per turn. To line up with outside events, use `WAIT` (about 1 cycle late), not a polling loop (up to one loop length late, at least 3 cycles: `IN_P` + jump).
+- **`STORE`** takes 2 cycles: it uses its core's own port for one cycle, so that core's fetch waits.
+- **No dynamic branch prediction:** it would make timing depend on history and break cycle-exact programs.
+- **No more than 2 stages:** the pads limit the useful clock to about 60-66 MHz, so a shorter cycle buys nothing.
+  - Extra stages would add jump penalties and data hazards for no speed gain.
+  - 2 stages already take the memory read out of the execute path, which was the timing problem.
+- **No data hazards:** registers are read and written in the same (execute) stage.
+- **Stalls** (`DELAY`, `WAIT`, serial, `RECV`, `SEND`) freeze both stages.
+- **Example programs:** their timing comments must be re-derived. The UART tests check edges to within 2 %, so they catch mistakes.
+
+### Cores
+- **Each core has its own:** registers, PC, return stack, `RATE`, serial unit and status byte.
+- **Start addresses:** core 0 starts at 0 and core 1 at 128 (fixed).
+  - A host-set start address for core 1 is future work.
+- **Enabled-cores mask** (host config register): a disabled core stays halted. A core with no program would otherwise run garbage.
+- **No instruction for one core to halt another** (the only real use would be a watchdog). This is future work, with a free opcode kept for it.
+
+### Halt, loading and debug (host side)
+- **Per-core halt.** HALT is `ui[7]`. On its rising edge the chip samples a mode pin:
+  - 0: all cores halt.
+  - 1: only the core in `ui[2:0]` halts.
+  - So the host can reload one core while the others keep running.
+- **Config writes:** while halted, `ui[3]` = 1 makes the loader write **config registers** instead of program memory (same byte + STROBE protocol). The config registers are:
+  - the enabled-cores mask;
+  - the write-protect ranges;
+  - write priority;
+  - the initial pin owners.
+- **Debug core select:** `ui[5]` (RESUME) selects the core shown by the debug view while running. It is sampled as RESUME only when HALT falls.
+  - Scalable alternative for more than 2 cores: a 3-bit host-set register.
+- **New status bits** in the status view:
+  - stalled on `RECV`;
+  - stalled on `SEND`;
+  - protection fault (sticky);
+  - write collision (sticky).
+
+### Central pin controller
+- **State:** it holds the only pin state (level and direction) and an **owner for each pin** (1 bit for 2 cores, wider for more).
+- **Updates:** each core sends pin updates, and each pin applies only its owner's update.
+  - This includes the `ZERO`/`Z` modes on unselected pins, so one core's `OUT_P ... Z` cannot release another core's pins.
+- **Serial units:** each core keeps its own serial unit, which overrides only that core's pins.
+- **Reading:** every core can read every pin (`IN_P`, `WAIT`).
+- **Owners** are set by the host config at start-up, and at run time by `PINOWN`.
+
+### Mailboxes
+- **One inbox per sender per core:** each core has one inbox from every other core, so there are no collisions and no priority rule.
+  - 2 cores: 2 inboxes. 4 cores: 12.
+- **Each inbox is 9 bits:** 8 data bits plus a **full** bit. So a message of 0 is "full = 1, data = 0", not "empty".
+- **Deadlock** (a core waits on `RECV` for a message that never comes) is a program bug, like `WAIT` on a pin that never changes.
+  - The status bit makes it visible, and per-core halt recovers from it.
+  - Programs that must not block poll with `MBOX`.
+
+### New instructions (proposed encodings)
+
+| Instruction | Opcode | Fields | Does | Stalls |
+|---|---|---|---|---|
+| `STORE Raddr, Rhi, Rlo` | `01101` | `[10:8]` Raddr, `[7:5]` Rhi, `[4:2]` Rlo | if `Raddr` is in this core's range: instruction memory `[Raddr]` = `{Rhi, Rlo}` | always 2 cycles (own port) |
+| `SEND n, Rs` | `01110` | `[10:8]` core n (immediate), `[7:5]` Rs | my inbox at core n = `Rs`, full = 1 | only while my previous message to n is unread |
+| `RECV Rd, n` | `01111` | `[10:8]` Rd, `[7:5]` core n (immediate) | `Rd` = message from core n, full = 0 | only while there is no message from n |
+| `MBOX Rd, IN/OUT` | `01010` | `[10:8]` Rd, `[0]` 0 = IN, 1 = OUT | IN: bit k = message from core k waiting. OUT: bit k = my message to core k still unread | never |
+| `PINOWN Rmask, Rowner` | `00110` | `[7:5]` Rmask, `[4:2]` Rowner | pins in `Rmask` now belong to core `Rowner` | never |
+
+- **Field names:** `Rs` = source register, `Rd` = destination register.
+- **Core numbers:** a 3-bit core number allows up to 8 cores in the encoding. The hardware starts with 2 (`NUM_CORES` parameter). An 8-bit `MBOX` bitmap covers all 8.
+- **Polling pattern:** `MBOX R7, IN`, then a `JMPA` on bit k, then `RECV` only if bit k is set. This way `RECV` never stalls.
+- **`WAIT` on a mailbox:** add it if timing allows after the pipeline is in. Otherwise `MBOX` plus a jump does the same job, but with coarser timing.
+- **`PINOWN` is cooperative:** any core may move any pin. Programs are responsible for not stealing pins in the middle of a transfer.
+- **Free opcodes left:** `00010 01011 11011 11110 11111`.
+
+### Build order and test plan
+Each step ends with the full existing suite passing (cocotb + Verilog benches), plus the new tests listed. Mutation-check every new test.
+
+1. **Tag `v1-single-core` and create the `dual-core` branch.**
+2. **`imem` wrapper (flip-flop model, synchronous read) and the 2-stage pipeline, single core.**
+   - Re-derive the timing in the example programs.
+   - New tests: jump cost is 2 cycles, taken and not taken, for every jump type; halt and resume in the middle of the pipeline; the loader works with a synchronous read.
+3. **256 words and an 8-bit loader address.**
+   - Test: load and read back all 256 words.
+4. **`STORE`, single core.**
+   - Test: a program writes a word and then jumps to it; `STORE` takes 2 cycles.
+5. **Pin controller with owners** (still one core, every pin owned by core 0).
+   - Test: the existing protocol tests pass unchanged.
+6. **Second core.**
+   - Covers: per-core halt, the enabled mask, core 1 at 128, config writes through `ui[3]`, and debug core select.
+   - Tests:
+     - UART on core 0 and SPI on core 1 run at the same time, each still cycle-exact;
+     - halt and reload core 1 while core 0 keeps transmitting with no glitch;
+     - the `ZERO`/`Z` modes of one core never touch the other core's pins;
+     - `PINOWN` hands a pin over.
+7. **Mailboxes.**
+   - Tests:
+     - a message of 0 is still a message;
+     - `SEND` and `RECV` stall only as specified;
+     - the `MBOX` bitmaps;
+     - a deadlock shows the status bit and is recovered by per-core halt;
+     - a full-duplex UART demo: core 0 receives, core 1 transmits, connected by a mailbox.
+8. **Memory controller.**
+   - Tests: a `STORE` outside the range is dropped and sets the fault bit; read-during-write bypass; same-cycle double write with each priority setting and the collision bit.
+9. **Swap in the SRAM macro** (if Tiny Tapeout allows it), gate-level simulation with the PDK model, then GDS and timing.
+   - If timing or area fails: fall back to `USE_SRAM = 0` with `ADDR_W` 7, or submit v1.
 
 ## Stretch goals and scalability (2026-11-29)
 
