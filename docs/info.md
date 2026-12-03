@@ -5,10 +5,10 @@ This file is used to generate the project datasheet.
 ## How it works
 
 FlexPIO is a small programmable I/O processor. Instead of hard-wiring one protocol, it runs a short program
-(up to 128 16-bit instructions) that drives and samples its 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
+(up to 256 16-bit instructions) that drives and samples its 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
 The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabrication by loading a different program.
 
-**Core.** One instruction per clock (60 MHz), unless it stalls. 8 registers of 8 bits, an 8-bit ALU
+**Core.** A 2-stage pipeline (fetch, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
 (`ADD SUB AND OR XOR NOT`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
 `JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. All inputs pass through two-flop synchronisers.
 
@@ -47,7 +47,7 @@ Debug view, `ui[4:3]`:
 
 | View | `uo[7:0]` shows |
 |---|---|
-| `00` | `{stalled, PC[6:0]}` |
+| `00` | the PC of the instruction being executed (8 bits) |
 | `01` | register `R[ui[2:0]]` |
 | `10` | the GPIO pins as the core sees them |
 | `11` | `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], 0, 0}` |

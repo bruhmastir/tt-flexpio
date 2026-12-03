@@ -7,6 +7,7 @@
 Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
 
     .equ  TX, 0                 named constant
+    .org  200                   continue at address 200 (the gap is filled with NOP = 0x0000)
     loop:                       label (may share a line with an instruction)
 
     IN_P  Rd, Rmask             Rd = pins & Rmask
@@ -32,7 +33,7 @@ bits = 1..8; pins and bit indexes 0..7; numbers: 12, 0x0C, 0b1100.
 import re
 import sys
 
-MEM_WORDS = 128
+MEM_WORDS = 256
 
 OPCODES = {
     "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "OUT_I": 0b00111,
@@ -105,6 +106,15 @@ def assemble(text):
                 raise AsmError(f"line {no}: bad value '{args[1]}'")
             symbols[name] = val
             continue
+        if op == ".ORG":
+            if len(args) != 1:
+                raise AsmError(f"line {no}: .org needs one address")
+            target = _number(args[0], symbols)
+            if target is None or not addr <= target <= MEM_WORDS:
+                raise AsmError(f"line {no}: .org {args[0]} must be between {addr} and {MEM_WORDS}")
+            lines.append((no, op, [target - addr]))
+            addr = target
+            continue
         if op not in OPCODES and op != "NOP":
             raise AsmError(f"line {no}: unknown instruction '{parts[0]}'")
         lines.append((no, op, args))
@@ -116,6 +126,10 @@ def assemble(text):
     # ---- pass 2: encode ----
     words = []
     for no, op, args in lines:
+        if op == ".ORG":
+            words.extend([0] * args[0])   # pad with NOP (0x0000) up to the .org address
+            continue
+
         def err(msg):
             raise AsmError(f"line {no} ({op}): {msg}")
 
