@@ -11,6 +11,7 @@ SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES += project.v
 PROJECT_SOURCES += program_counter.v
 PROJECT_SOURCES += instruction_memory.v
+PROJECT_SOURCES += imem.v
 PROJECT_SOURCES += register_file.v
 PROJECT_SOURCES += instruction_decoder.v
 PROJECT_SOURCES += alu.v

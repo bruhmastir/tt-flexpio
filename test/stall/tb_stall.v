@@ -23,7 +23,7 @@ module tb_stall;
 	integer cycle = 0;
 	always @(posedge clk) begin
 		$display("cycle %0d  pc=%0d  instr=%h  delay_stall=%b  delay_cnt=%0d  active=%b  halt=%b",
-		         cycle, dut.pc, dut.instr, dut.u_stall.delay_stall, dut.u_stall.delay_cnt, dut.u_stall.delay_active, dut.halt);
+		         cycle, dut.pc_e, dut.instr, dut.u_stall.delay_stall, dut.u_stall.delay_cnt, dut.u_stall.delay_active, dut.halt);
 		cycle = cycle + 1;
 	end
 

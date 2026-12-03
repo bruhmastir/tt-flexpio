@@ -6,10 +6,10 @@
 set -e
 name="${1:?usage: ./run.sh <test name, e.g. pins or stall>}"
 here="$(cd "$(dirname "$0")" && pwd)"
-src="$here/../src"
+src="${SRC_DIR:-$here/../src}"
 cd "$here/$name"
 iverilog -g2012 -I "$src" -I "$here/common" -o "tb_$name.vvp" "tb_$name.v" \
-	"$src/project.v" "$src/program_counter.v" "$src/instruction_memory.v" \
+	"$src/project.v" "$src/program_counter.v" "$src/instruction_memory.v" "$src/imem.v" \
 	"$src/instruction_decoder.v" "$src/register_file.v" "$src/alu.v" \
 	"$src/jump_unit.v" "$src/pin_driver.v" "$src/loader.v" "$src/stall_unit.v" \
 	"$src/serial_unit.v"

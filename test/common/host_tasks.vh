@@ -5,7 +5,7 @@
 //       ui_in[4:3] debug view and ui_in[2:0] register number (while running).
 
 // Inputs pass through 2 sync flops + 1 edge-detect flop, so give every change 4 clocks to land
-localparam integer SETTLE = 4;
+localparam integer SETTLE = 5;
 
 // Wait n clocks, then move 1 ns past the edge so input changes never race the clock
 task wait_clks(input integer n);
