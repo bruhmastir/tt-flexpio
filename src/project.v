@@ -57,19 +57,20 @@ module tt_um_bruhmastir_flexpio (
 	wire [2:0]  bit_index;         // JMPA bit-test index ([4:2])
 	
 	// Control outputs to Pin I/O / Wait / Delay Logic
-	wire        is_wait;         // WAIT instruction
-	wire        is_delay;        // DELAY instruction
-	wire [10:0] delay_count;     // DELAY cycle count ([10:0], up to 2047)
-	wire        is_rate;         // RATE: load serial bit period from {rd_data1, rd_data2}
-	wire        is_out;          // Any OUT instruction (OUT_I, OUT_S, OUT_P)
-	wire        is_out_i;        // OUT_I: value comes from out_val, mask from immediate
-	wire        is_out_s;        // OUT_S: serial output
-	wire [1:0]  out_mode;        // OUT_P / OUT_I: what happens to pins NOT selected by the mask ([10:9])
-	wire        out_val;         // OUT_I: value driven on selected pins ([8])
-	wire        is_in;           // Any IN instruction (IN_P, IN_S)
-	wire        is_in_s;         // IN_S: serial input (I/O unit shifts instead of sampling in parallel)
-	wire [2:0]  target_pin;      // IN_S / OUT_S target pin ([7:5])
-	wire [2:0]  bit_count;        // IN_S / OUT_S bit count ([4:2])
+	wire        is_wait;        // WAIT instruction
+	wire        is_delay;       // DELAY instruction
+	wire [10:0] delay_count;    // DELAY cycle count ([10:0], up to 2047)
+	wire        is_rate;        // RATE: load serial bit period from {rd_data1, rd_data2}
+	wire        is_out;         // Any OUT instruction (OUT_I, OUT_S, OUT_P)
+	wire        is_out_i;       // OUT_I: value comes from out_val, mask from immediate
+	wire        is_out_s;       // OUT_S: serial output
+	wire [1:0]  out_mode;       // OUT_P / OUT_I: what happens to pins NOT selected by the mask ([10:9])
+	wire        out_val;        // OUT_I: value driven on selected pins ([8])
+	wire        is_in;          // Any IN instruction (IN_P, IN_S)
+	wire        is_in_s;        // IN_S: serial input (I/O unit shifts instead of sampling in parallel)
+	wire [2:0]  target_pin;     // IN_S / OUT_S target pin ([7:5])
+	wire [2:0]  bit_count;      // IN_S / OUT_S bit count ([4:2])
+	wire		valid_e;		// Whether we ran into a bubble and should not execute anything
 
 	// ------------------------------------------------------------------------------------------------------------
 	// Wires from the instruction memory
@@ -96,7 +97,13 @@ module tt_um_bruhmastir_flexpio (
 	// ------------------------------------------------------------------------------------------------------------
 	// Wires from the program counter
 	// ------------------------------------------------------------------------------------------------------------
-	wire [ADDR_W-1:0] pc;          // Current instruction address
+	wire [ADDR_W-1:0] pc_f, pc_e;          // Current instruction address
+
+	// ------------------------------------------------------------------------------------------------------------
+	// Wire from the stall unit
+	// ------------------------------------------------------------------------------------------------------------
+	wire stall, delay_stall, wait_stall, serial_stall;
+
 	
 
 
@@ -106,8 +113,13 @@ module tt_um_bruhmastir_flexpio (
 	// ============================================================================================================
 	// ============================================================================================================
 
+	// Bubble: the decoder sees 16'h0000 (opcode 00000 = NOP), so nothing has a side effect
+	wire exec_valid = valid_e && !halt_fall;
+	wire [15:0] instr_exec = exec_valid ? instr : 16'h0000;
+
 	// ------------------------------------------------------------------------------------------------------------
-	// Input synchronization: the uio_in and ui_in pins are asynchronous to clk, so we need to synchronize them before using them in the core.
+	// Input synchronization: the uio_in and ui_in pins are asynchronous to clk,
+	// so we need to synchronize them before using them in the core.
 	// ------------------------------------------------------------------------------------------------------------
 	
 	// Synchronizer and edge-detection registers
@@ -169,6 +181,7 @@ module tt_um_bruhmastir_flexpio (
 
 	wire resume      =  ui_in_sync2[5];
 	wire pc_restart  =  halt_fall && !resume;
+	wire pc_resume	 =  halt_fall && resume;
 
 	wire [2:0] stack_depth;
 
@@ -217,8 +230,6 @@ module tt_um_bruhmastir_flexpio (
 	wire [ADDR_W-1:0] jmp_addr = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
 
 	// Helper for the stall unit
-	wire stall, delay_stall, wait_stall, serial_stall; // Stall signals from the stall unit
-
 	wire waiting = stall || serial_stall || halt; // Stall the PC if waiting for a WAIT, DELAY, or HALT condition
 
 	// Only write to the register file if not halted and no serial transfer in progress
@@ -226,7 +237,7 @@ module tt_um_bruhmastir_flexpio (
 	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
 
 	// Instruction memory
-	wire [ADDR_W-1:0] imem_raddr = halt_imem_q ? load_addr : pc;
+	wire [ADDR_W-1:0] imem_raddr = halt_imem_q ? load_addr : pc_f;
 
 	`ifndef SYNTHESIS
 	always @(posedge clk) if (rst_n && halt_imem_q !== halt) $display("ERROR fetch_halt mismatch at %t", $time);
@@ -242,7 +253,8 @@ module tt_um_bruhmastir_flexpio (
 	reg [7:0] dbg_view;
 	always @(*) begin
 		case (dbg_sel)
-			2'b00:  dbg_view = {stall, pc[6:0]}; // Stall flag and PC, assumes ADDR_W=7. Otherwise debug view truncates PC to 7 bits
+			2'b00:  dbg_view = {stall, pc_e[6:0]}; 	// Stall flag and PC being executed,
+													// assumes ADDR_W=7. Otherwise debug view truncates PC to 7 bits
 			2'b01:  dbg_view = dbg_reg_data; // Register file data
 			2'b10:  dbg_view = uio_sync2; // Synchronized input pins as the core sees them
 			default:  dbg_view = core_status_view; // Core status view
@@ -259,7 +271,7 @@ module tt_um_bruhmastir_flexpio (
 	// Decoder instantiation
 	instruction_decoder u_i_dec (
 		// inputs
-		.instr(instr),
+		.instr(instr_exec),
 		// outputs
 		.wr_en(wr_en),
 		.wr_addr(wr_addr),
@@ -338,26 +350,32 @@ module tt_um_bruhmastir_flexpio (
 		.clk(clk),
 		.rst_n(rst_n),
 		.waiting(waiting),
+		.jmp_a(jmp_a),
+		.jmp_b(jmp_b),
 		.jmp_en(jmp_en),
 		.call_en(call_en),
 		.ret_en(ret_en),
 		.cond_take(cond_take),
 		.jmp_addr(jmp_addr),
-		.pc(pc),
+		.pc_e(pc_e),
+		.pc_f(pc_f),
 		.stack_depth(stack_depth),
 		.clk_counter(), // Not used in this top-level module
-		.restart(pc_restart)
+		.restart(pc_restart),
+		.resume(pc_resume),
+		.valid_e(valid_e)
 	);
 
 	// Instruction memory instantiation
-	instruction_memory #(
+	imem #(
 		.ADDR_W(ADDR_W)
 	) u_instr_mem (
 		.clk(clk),
 		.waddr(imem_waddr),
 		.wdata(imem_wdata),
 		.we(imem_we),
-		.addr(imem_raddr),
+		.raddr(imem_raddr),
+		.ren(halt || !(stall || serial_stall)),
 		.instr(instr)
 	);
 
@@ -407,7 +425,8 @@ module tt_um_bruhmastir_flexpio (
 		.restart(pc_restart),
 		.stall(stall),
 		.delay_stall(delay_stall),
-		.wait_stall(wait_stall)
+		.wait_stall(wait_stall),
+		.valid_e(exec_valid)
 	);
 
 	serial_unit u_serial_unit (

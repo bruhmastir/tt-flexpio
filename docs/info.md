@@ -64,7 +64,7 @@ until HALT has been raised and lowered once, normally after loading a program.
 3. Optional check: set LOAD = 0. The read pointer returns to the start address. `uo[7:0]` shows one byte, and each STROBE toggle steps to the next. Compare them with what you sent.
 4. Set RESUME (`ui[5]`) = 0, then HALT = 0. The program starts at address 0.
 
-Allow about 4 clocks after each pin change, for the synchronisers.
+Allow about 5 clocks after each pin change: 3 for the synchronisers and edge detection, plus the registered memory read.
 
 ### Example programs
 

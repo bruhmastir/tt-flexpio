@@ -11,6 +11,7 @@ module stall_unit (
 	input  wire [7:0] pattern,
 	input  wire [7:0] mask,
 	input  wire restart,
+	input  wire valid_e,
 	output wire stall,
 	output wire delay_stall,
 	output wire wait_stall
@@ -27,7 +28,7 @@ module stall_unit (
 		end else if (restart) begin
 			delay_cnt <= 11'd0;
 			delay_active <= 1'b0;
-		end else if (!halt) begin
+		end else if (!halt && valid_e) begin
 			if (is_delay) begin
 				if (!delay_active) begin
 					if (delay_count != 11'd0) begin      // K=0 is a NOP: don't start anything

@@ -27,7 +27,7 @@ def assemble_file(name):
     with open(os.path.join(ASM_DIR, name)) as f:
         return assemble(f.read())
 
-SETTLE = 4  # inputs pass 2 sync flops + 1 edge flop: give every change 4 clocks to land
+SETTLE = 5  # inputs pass 2 sync flops + 1 edge flop, plus the registered memory read: give every change 5 clocks to land
 
 V_PC, V_REG, V_PINS, V_STATUS = 0, 1, 2, 3
 
@@ -872,4 +872,105 @@ async def test_spi_4wire(dut):
     h.check("R2 = reply byte 0", h.uo(), SPI_REPLY[0])
     await h.set_view(V_REG, 3)
     h.check("R3 = reply byte 1", h.uo(), SPI_REPLY[1])
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Pipeline: every jump-type instruction costs exactly 2 cycles, taken or not (v2 spec, option A).
+# Each OUT_I toggles pin 0; the gap between two pin edges is 1 (the OUT_I) + the cost of what sits
+# between them. Outputs are registered, so the fixed output latency cancels out of every gap.
+# --------------------------------------------------------------------------------------------------
+ASM_JUMP_COST = """
+        LDI   R1, 0
+        LDI   R2, 1
+        LDI   R4, b
+        LDI   R5, c
+        OUT_I 0, 0x01
+        DELAY 20
+        OUT_I 1, 0x01       ; edge 0
+        OUT_I 0, 0x01       ; edge 1: baseline, no jump
+        JMP   a
+a:      OUT_I 1, 0x01       ; edge 2: JMP
+        JMPA  R4, R1, EQZ   ; R1 = 0: taken
+b:      OUT_I 0, 0x01       ; edge 3: JMPA taken
+        JMPA  R4, R2, EQZ   ; R2 = 1: not taken
+        OUT_I 1, 0x01       ; edge 4: JMPA not taken
+        JMPB  R5, R1, R1, EQ ; taken
+c:      OUT_I 0, 0x01       ; edge 5: JMPB taken
+        JMPB  R5, R1, R2, EQ ; not taken
+        OUT_I 1, 0x01       ; edge 6: JMPB not taken
+        CALL  sub
+        OUT_I 1, 0x01       ; edge 8: RET
+park:   JMP   park
+sub:    OUT_I 0, 0x01       ; edge 7: CALL
+        RET
+"""
+
+
+@cocotb.test()
+async def test_jump_cost(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_JUMP_COST))
+    await h.run()
+    await h.wait_for(lambda: h.pad_bit(0) == "0", 100, "pin 0 driven low")
+    edges, prev, cyc = [], "0", 0
+    while len(edges) < 9 and cyc < 500:
+        await h.clks(1)
+        cyc += 1
+        now = h.pad_bit(0)
+        if now != prev:
+            edges.append(cyc)
+        prev = now
+    h.check("pin 0 edges seen", len(edges), 9)
+    names = ["baseline (no jump)", "JMP", "JMPA taken", "JMPA not taken",
+             "JMPB taken", "JMPB not taken", "CALL", "RET"]
+    expected = [1] + [3] * 7
+    for i, name in enumerate(names):
+        if i + 1 < len(edges):
+            h.check(f"cycles between edges, {name}", edges[i + 1] - edges[i], expected[i])
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Pipeline: halting in any cycle of a CALL/RET loop, including the bubble after a jump, and resuming
+# with RESUME = 1 must not run any instruction twice. A repeated CALL leaves the return stack deeper
+# than 1; a repeated RET underflows to address 0, which bumps a boot counter (R5).
+# --------------------------------------------------------------------------------------------------
+ASM_HALT_BUBBLE = """
+        JMP   main
+main:   LDI   R2, 1
+        ADD   R5, R5, R2    ; boot counter: must stay 1
+loop:   CALL  sub
+        JMP   loop
+sub:    ADD   R3, R3, R2
+        RET
+"""
+
+
+@cocotb.test()
+async def test_halt_in_bubble(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_HALT_BUBBLE))
+    await h.run(V_STATUS)
+    # The loop is 7 cycles long (CALL 2, ADD 1, RET 2, JMP 2). Halting after 0..13 extra cycles
+    # lands the halt on every cycle of the loop, bubbles included, at least once.
+    for k in range(14):
+        await h.clks(k + 3)
+        await h.set_halt(1)
+        await h.clks(10)
+        h.set_resume(1)
+        await h.set_halt(0)
+    depth_max = 0
+    for _ in range(40):
+        await h.clks(1)
+        depth_max = max(depth_max, (h.uo() >> 2) & 7)
+    h.check("return stack depth never above 1", depth_max, 1)
+    await h.set_view(V_REG, 5)
+    h.check("R5 boot counter: no RET underflow", h.uo(), 1)
+    await h.set_view(V_REG, 3)
+    r3a = h.uo()
+    await h.clks(70)
+    h.check("R3 still counting (10 laps in 70 cycles)", (h.uo() - r3a) & 0xFF, 10)
     h.summary()

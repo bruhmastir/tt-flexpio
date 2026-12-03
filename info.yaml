@@ -20,6 +20,7 @@ project:
     - "project.v"
     - "program_counter.v"
     - "instruction_memory.v"
+    - "imem.v"
     - "register_file.v"
     - "instruction_decoder.v"
     - "alu.v"
