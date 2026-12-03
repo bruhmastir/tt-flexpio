@@ -70,7 +70,8 @@ module tt_um_bruhmastir_flexpio (
 	wire        is_in_s;        // IN_S: serial input (I/O unit shifts instead of sampling in parallel)
 	wire [2:0]  target_pin;     // IN_S / OUT_S target pin ([7:5])
 	wire [2:0]  bit_count;      // IN_S / OUT_S bit count ([4:2])
-	wire		valid_e;		// Whether we ran into a bubble and should not execute anything
+	wire		valid_e;		// 0 = bubble, 1 = normal
+	wire    	store_we;		// Enable write for store instructions
 
 	// ------------------------------------------------------------------------------------------------------------
 	// Wires from the instruction memory
@@ -114,7 +115,7 @@ module tt_um_bruhmastir_flexpio (
 	// ============================================================================================================
 
 	// Bubble: the decoder sees 16'h0000 (opcode 00000 = NOP), so nothing has a side effect
-	wire exec_valid = valid_e && !halt_fall;
+	wire exec_valid = valid_e && !halt_fall && !halt;
 	wire [15:0] instr_exec = exec_valid ? instr : 16'h0000;
 
 	// ------------------------------------------------------------------------------------------------------------
@@ -193,9 +194,10 @@ module tt_um_bruhmastir_flexpio (
 	wire [2:0] dbg_reg = ui_in_sync2[2:0];
 
 	// lOader outputs
-	wire imem_we;
-	wire [ADDR_W-1:0] imem_waddr, load_addr;
-	wire [15:0] imem_wdata;
+	wire load_we;
+	wire [ADDR_W-1:0] load_raddr;
+	wire [ADDR_W-1:0] load_waddr;
+	wire [15:0] load_wdata;
 	wire [7:0] readback_byte;
 
 
@@ -237,7 +239,11 @@ module tt_um_bruhmastir_flexpio (
 	wire pin_upd_exec = pin_update && !halt;   // Only update the pin driver if not halted
 
 	// Instruction memory
-	wire [ADDR_W-1:0] imem_raddr = halt_imem_q ? load_addr : pc_f;
+	wire [ADDR_W-1:0] imem_raddr = halt_imem_q ? load_raddr : pc_f;
+
+	wire imem_we = load_we | store_we;
+	wire [ADDR_W-1:0] imem_waddr = store_we ? rd_data3[ADDR_W-1:0] : load_waddr;
+	wire [15:0] imem_wdata = store_we ? {rd_data1, rd_data2} : load_wdata;
 
 	`ifndef SYNTHESIS
 	always @(posedge clk) if (rst_n && halt_imem_q !== halt) $display("ERROR fetch_halt mismatch at %t", $time);
@@ -315,7 +321,8 @@ module tt_um_bruhmastir_flexpio (
 		.is_in_s(is_in_s),
 		.target_pin(target_pin),
 		.bit_count(bit_count),
-		.serial_flags(serial_flags)
+		.serial_flags(serial_flags),
+		.store_en(store_we)
 	);
 
 	// ALU instantiation
@@ -374,7 +381,8 @@ module tt_um_bruhmastir_flexpio (
 		.clk_counter(), // Not used in this top-level module
 		.restart(pc_restart),
 		.resume(pc_resume),
-		.valid_e(valid_e)
+		.valid_e(valid_e),
+		.is_store(store_we)
 	);
 
 	// Instruction memory instantiation
@@ -416,10 +424,10 @@ module tt_um_bruhmastir_flexpio (
 		.strobe_edge(strobe_edge),
 		.data_in(uio_sync2),
 		.instr(instr),
-		.imem_we(imem_we),
-		.imem_waddr(imem_waddr),
-		.imem_wdata(imem_wdata),
-		.load_addr(load_addr),
+		.load_we(load_we),
+		.load_waddr(load_waddr),
+		.load_wdata(load_wdata),
+		.load_raddr(load_raddr),
 		.readback_byte(readback_byte)
 	);
 

@@ -94,6 +94,7 @@ The core starts halted after reset, because the instruction memory powers up wit
 | Stalls | `WAIT` | `01000` | Stall until (pins AND mask) == (pattern AND mask) |
 | | `DELAY` | `01001` | Stall for K extra cycles, K = `[10:0]` |
 | Peripheral | `RATE` | `01100` | Serial bit period N = `{reg1, reg2}` clocks (0 = 65536) |
+| Memory | `STORE` | `01101` | Instruction memory `[addr reg]` = `{reg1, reg2}`; 2 cycles, and a STORE into the next word runs the new word |
 | Data | `LDI` | `10000` | Dest = 8-bit immediate |
 | | `MOV` | `10001` | Dest = reg1 |
 | ALU | `XOR` `NOT` `ADD` `SUB` `AND` `OR` | `10010`-`10111` | Dest = reg1 op reg2 (8-bit, wrapping) |
@@ -154,7 +155,7 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
 | `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (35 checks) |
-| `test/test.py` (cocotb, 14 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
+| `test/test.py` (cocotb, 17 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), `STORE` (code built in empty memory and called, first and last address, 2-cycle cost, a store into the next word, never writing while halted), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 

@@ -18,6 +18,7 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     WAIT  Rpattern, Rmask       stall until (pins & mask) == (pattern & mask)
     DELAY N                     N cycles in total (1..2048); DELAY 1 = one-cycle NOP, DELAY 0 = nothing
     RATE  Rhi, Rlo              serial bit period N = {Rhi, Rlo} clocks (0 = 65536)
+    STORE Raddr, Rhi, Rlo       mem[Raddr] = {Rhi, Rlo} (2 cycles; the next word is fetched after the write)
     LDI   Rd, imm|label         8-bit immediate (a label gives its address)
     MOV   Rd, Rs
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb
@@ -37,7 +38,7 @@ MEM_WORDS = 256
 
 OPCODES = {
     "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "OUT_I": 0b00111,
-    "WAIT": 0b01000, "DELAY": 0b01001, "RATE": 0b01100,
+    "WAIT": 0b01000, "DELAY": 0b01001, "RATE": 0b01100, "STORE": 0b01101,
     "LDI": 0b10000, "MOV": 0b10001,
     "XOR": 0b10010, "NOT": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
     "CALL": 0b11000, "RET": 0b11001, "JMP": 0b11010, "JMPA": 0b11100, "JMPB": 0b11101,
@@ -206,6 +207,9 @@ def assemble(text):
         elif op == "RATE":
             need(2)
             words.append(_fields(op, 0, reg(args[0]), reg(args[1])))
+        elif op == "STORE":
+            need(3)
+            words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2])))
         elif op == "LDI":
             need(2)
             words.append((OPCODES[op] << 11) | (reg(args[0]) << 8) | num(args[1], -128, 255, "immediate") & 0xFF)
