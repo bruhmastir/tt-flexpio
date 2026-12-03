@@ -1031,3 +1031,133 @@ async def test_high_addresses(dut):
         await h.set_view(V_REG, r)
         h.check(f"R{r}: {what}", h.uo(), v)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# STORE Raddr, Rhi, Rlo: a program writes instruction words into memory. It builds a subroutine in
+# empty memory and CALLs it; also writes the first and last addresses. The loader reads it all back.
+# --------------------------------------------------------------------------------------------------
+ASM_STORE = """
+        LDI   R1, 0x80
+        LDI   R2, 0x87
+        LDI   R3, 0x55
+        STORE R1, R2, R3    ; mem[0x80] = 8755 = LDI R7, 0x55
+        LDI   R1, 0x81
+        LDI   R2, 0xC8
+        STORE R1, R2, R0    ; mem[0x81] = C800 = RET
+        LDI   R1, 0xFF
+        LDI   R2, 0x12
+        LDI   R3, 0x34
+        STORE R1, R2, R3    ; mem[255] = 1234 (last address)
+        LDI   R2, 0x56
+        LDI   R3, 0x78
+        STORE R0, R2, R3    ; mem[0] = 5678 (first address, already executed)
+        CALL  0x80          ; runs the stored subroutine
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_store(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    prog = assemble(ASM_STORE)
+    await h.load(prog)
+    await h.run(V_PC)
+    await h.clks(100)
+    h.check("PC parked after the stored subroutine returned", h.uo(), len(prog) - 1)
+    await h.set_view(V_REG, 7)
+    h.check("R7 = 55: the stored LDI ran", h.uo(), 0x55)
+    await h.set_view(V_STATUS)
+    h.check("status: stack depth 0 (the stored RET ran)", (h.uo() >> 2) & 7, 0)
+    await h.set_halt(1)
+    for addr, word in [(0x80, 0x8755), (0x81, 0xC800), (0xFF, 0x1234), (0x00, 0x5678)]:
+        await h.set_load(1)
+        await h.send_byte(addr)
+        await h.set_load(0)
+        h.check(f"readback of stored word @{addr:02x}", await h.read_word(), word, 16)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# STORE takes exactly 2 cycles, and a STORE into the very next word runs the new word, not the old
+# one (the next instruction is fetched again after the write). Same edge-gap method as test_jump_cost.
+# --------------------------------------------------------------------------------------------------
+ASM_STORE_COST = """
+        LDI   R5, 0xF0
+        LDI   R6, nxt
+        LDI   R2, 0x38      ; 3801 = OUT_I 0, 0x01
+        LDI   R3, 0x01
+        OUT_I 0, 0x01
+        DELAY 20
+        OUT_I 1, 0x01       ; edge 0
+        OUT_I 0, 0x01       ; edge 1: baseline
+        STORE R5, R0, R0
+        OUT_I 1, 0x01       ; edge 2: STORE costs 2
+        STORE R6, R2, R3    ; overwrite the next word
+nxt:    OUT_I 1, 0x01       ; old word: no edge. New word OUT_I 0: edge 3
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_store_cost(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_STORE_COST))
+    await h.run()
+    await h.wait_for(lambda: h.pad_bit(0) == "0", 100, "pin 0 driven low")
+    edges, prev, cyc = [], "0", 0
+    while len(edges) < 4 and cyc < 300:
+        await h.clks(1)
+        cyc += 1
+        now = h.pad_bit(0)
+        if now != prev:
+            edges.append(cyc)
+        prev = now
+    h.check("pin 0 edges seen (4th = the stored word ran)", len(edges), 4)
+    for i, (name, gap) in enumerate([("baseline", 1), ("STORE", 3), ("STORE into next word", 3)]):
+        if i + 1 < len(edges):
+            h.check(f"cycles between edges, {name}", edges[i + 1] - edges[i], gap)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# STORE never writes while halted. While halted the memory output is mem[load address]; pointing the
+# loader at the STORE itself would let an ungated STORE fire every cycle and overwrite the target.
+# --------------------------------------------------------------------------------------------------
+ASM_STORE_HALT = """
+        LDI   R5, 0xF0
+        LDI   R1, 0x11
+loop:   STORE R5, R0, R1    ; mem[F0] = 0011
+        JMP   loop
+"""
+
+
+@cocotb.test()
+async def test_store_halted(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_STORE_HALT))
+    await h.run()
+    for k in range(5):          # halt in different cycles of the 4-cycle loop
+        await h.clks(20 + k)
+        await h.set_halt(1)
+        await h.load([0xABCD], addr=0xF0)
+        await h.set_load(1)
+        await h.send_byte(2)    # read pointer at the STORE word
+        await h.set_load(0)
+        await h.clks(20)
+        await h.set_load(1)
+        await h.send_byte(0xF0)
+        await h.set_load(0)
+        h.check(f"halt {k}: mem[F0] untouched while halted", await h.read_word(), 0xABCD, 16)
+        h.set_resume(1)
+        await h.set_halt(0)
+    await h.clks(20)
+    await h.set_halt(1)
+    await h.set_load(1)
+    await h.send_byte(0xF0)
+    await h.set_load(0)
+    h.check("after resume: STORE writes again", await h.read_word(), 0x0011, 16)
+    h.summary()

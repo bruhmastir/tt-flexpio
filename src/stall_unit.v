@@ -29,6 +29,7 @@ module stall_unit (
 			delay_cnt <= 11'd0;
 			delay_active <= 1'b0;
 		end else if (!halt && valid_e) begin
+		// end else if (!halt) begin
 			if (is_delay) begin
 				if (!delay_active) begin
 					if (delay_count != 11'd0) begin      // K=0 is a NOP: don't start anything

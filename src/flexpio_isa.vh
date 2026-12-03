@@ -18,8 +18,9 @@ localparam [4:0] OP_OUT_I  = 5'b00111;
 localparam [4:0] OP_WAIT   = 5'b01000;
 localparam [4:0] OP_DELAY  = 5'b01001;
 
-// ---- Peripheral configuration (011XX) ----
+// ---- Miscellaneous (011XX) ----
 localparam [4:0] OP_RATE   = 5'b01100;   // Serial bit period N = {reg[7:5], reg[4:2]} clocks; N = 0 means 65536
+localparam [4:0] OP_STORE  = 5'b01101;	 // STORE Ra, Rh, Rl: mem[Ra] = {Rh, Rl}; takes 2 cycles
 
 // ---- Data movement (1000X) ----
 localparam [4:0] OP_LDI    = 5'b10000;
@@ -40,8 +41,7 @@ localparam [4:0] OP_JMP    = 5'b11010;
 localparam [4:0] OP_JMPA   = 5'b11100;
 localparam [4:0] OP_JMPB   = 5'b11101;
 
-// Reserved for future peripheral instructions (e.g. configure / push to / pop from a
-// hardware shift-serializer unit for fast protocols like Ethernet): 01101 01110 01111
+// Planned for v2 (docs/design-notes.md): 01110 SEND, 01111 RECV, 01010 MBOX, 00110 PINOWN
 //
-// Unassigned: 00000 00010 00110 01010 01011 01101 01110 01111 11011 11110 11111
+// Unassigned: 00000 00010 00110 01010 01011 01110 01111 11011 11110 11111
 // They match no case below and therefore decode as NOPs.

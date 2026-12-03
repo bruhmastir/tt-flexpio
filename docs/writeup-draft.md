@@ -111,7 +111,7 @@ Most of the area is the 128 x 16 instruction memory built from flip-flops, so a 
 next step on a process with SRAM macros.
 
 ## 6. Limits and future work
-- **One thing at a time:** UART echo cannot listen while it transmits, and SPI is half duplex. A second core, or a full-duplex shift instruction, would fix this. The free opcodes `01101`-`01111` are reserved for it.
+- **One thing at a time:** UART echo cannot listen while it transmits, and SPI is half duplex. A second core, or a full-duplex shift instruction, would fix this. v2 adds this: a second core, mailboxes, and `STORE` so one core can load code for the other.
 - **Hardware I2C byte transfers** (free opcodes plus the existing open-drain override), if timing allows.
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
 - The instruction memory has no reset, so the host must load a program after power-up. This is by design.

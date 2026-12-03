@@ -13,6 +13,7 @@ module program_counter #(
 	input wire [ADDR_W-1:0] jmp_addr, 	// Target for JMP / CALL / taken JMPA / JMPB (muxed by top level)
 	input wire restart,     			// Restart the PC
 	input wire resume,					// Resume the PC from where it left off
+	input wire is_store,				// Is this a STORE instruction (takes 2 cycles because it shares a port with the next fetch cycle)
 	output reg valid_e,					// Whether the currently executing instruction is not a bubble
 	output reg [ADDR_W-1:0] pc_f,		// Fetch stage PC (for instruction memory read)
 	output reg [ADDR_W-1:0] pc_e,		// Execute stage PC
@@ -58,7 +59,7 @@ module program_counter #(
 				pc_f <= valid_e ? pc_e : pc_f;
 				valid_e <= 1'b0;
 			end else if (!waiting) begin
-				if (jump_instr && valid_e) begin // If executing instruction was a jump
+				if ((jump_instr || is_store) && valid_e) begin // If executing instruction was a jump or a store
 					case ({jmp_en || cond_take, call_en, ret_en})
 						3'b100: pc_f <= jmp_addr;     // JMP/JMPA/JMPB
 						3'b010: begin                 // CALL: push return address, then jump
@@ -78,8 +79,8 @@ module program_counter #(
 							stack_depth <= (stack_depth > 0) ? stack_depth - 1'b1 : stack_depth; // Don't underflow stack depth counter
 						end
 						default: begin // If we are not supposed to jump this time
-							if (not_taken) begin
-								pc_f <= pc_e + 1'b1; // If a conditional jump is not taken, go to the next instruction
+							if (not_taken || is_store) begin
+								pc_f <= pc_e + 1'b1; // If a conditional jump is not taken, go to the next instruction. Similarly stores
 							end
 						end
 					endcase
