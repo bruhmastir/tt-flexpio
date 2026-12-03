@@ -1,6 +1,6 @@
 ; FlexPIO example: UART transmit, 115200 baud 8N1 at 60 MHz, sends 'H' (0x48) forever on pin 0.
 ; Assemble:  python3 assembler.py test_program.asm test_program.hex
-; (Not yet run on the chip or in a test; the timing comments show the intent.)
+; Run by test_uart_tx (test/test.py), which checks every edge of the frame.
 
 .equ TX, 0
 
@@ -14,5 +14,5 @@ loop:   OUT_I 0, 0x01           ; start bit: OUT_I (1) + DELAY (519) + OUT_S set
         DELAY 519
         OUT_S R1, TX, 8         ; 8 data bits, LSB first, 521 cycles each
         OUT_I 1, 0x01           ; stop bit
-        DELAY 519               ; + OUT_I + JMP = 521 cycles
+        DELAY 518               ; OUT_I (1) + DELAY (518) + JMP (2: every jump takes 2 cycles) = 521 cycles
         JMP   loop

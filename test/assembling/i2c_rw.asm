@@ -15,7 +15,10 @@
 ; can hold SCL low as long as it needs.
 ;
 ; Fast-mode timing (spec: SCL low >= 1.3 us = 78 clocks, high >= 0.6 us = 36 clocks, period >= 2.5 us = 150):
-; low ~ LOW + 5 instructions, high ~ HIGH + 6 instructions, about 160 clocks per bit = 375 kHz.
+; SCL low = LOW + 2..14 cycles (92..104 in simulation; a 0 bit is 2 cycles longer than a 1 bit
+;           because of its extra JMP, and every jump takes 2 cycles, taken or not).
+; SCL high = HIGH + about 6 (WAIT sees SCL high about 3 cycles after release; 56 at the least).
+; About 160 clocks per bit = 375 kHz. test_i2c checks the minimum low and high times.
 ;
 ; Registers: R0 = 0, R1 = byte, R2 = bit counter, R3 = 1 (also the SDA mask for IN_P),
 ;            R4 = jump target, R5 = lines pulled low, R6 = NACK flags, R7 = scratch / sampled SDA
