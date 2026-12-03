@@ -95,7 +95,7 @@ module tb_debug;
 		set_resume(0);
 		set_halt(0);
 		wait_clks(100);                                   // well inside the 1024-cycle DELAY
-		check8("PC view: stalled at 12",     uo_out, {1'b1, 7'd12});
+		check8("PC view: at 12 (full 8-bit PC)", uo_out, 8'd12);
 		set_view(V_STATUS, 3'd0);
 		check8("status: DELAY stall, depth 2", uo_out, {1'b1, 1'b0, 1'b0, 3'd2, 2'b00});
 

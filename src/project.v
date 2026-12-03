@@ -18,7 +18,7 @@ module tt_um_bruhmastir_flexpio (
 	`include "flexpio_isa.vh"
 
 	// Set up the size of IMem to pass to the rest of the project
-	localparam ADDR_W = 7;
+	localparam ADDR_W = 8;
 
 
 	// ============================================================================================================
@@ -250,14 +250,25 @@ module tt_um_bruhmastir_flexpio (
 	wire [7:0] dbg_reg_data;
 	wire [7:0] core_status_view = {delay_stall, wait_stall, busy, stack_depth, 2'b00};
 
+	// PC view: the full 8-bit PC of the instruction in execute (256 words). The stall flags are in the
+	// status view. With a 7-bit PC (128 words) there is room for the stall flag in bit 7, as in v1.
+	wire [7:0] dbg_pc_view;
+
+	generate
+		if (ADDR_W >= 8) begin : gen_pc_8bit
+			assign dbg_pc_view = pc_e[7:0];
+		end else begin : gen_pc_7bit
+			assign dbg_pc_view = {stall, pc_e[6:0]};
+		end
+	endgenerate
+
 	reg [7:0] dbg_view;
 	always @(*) begin
 		case (dbg_sel)
-			2'b00:  dbg_view = {stall, pc_e[6:0]}; 	// Stall flag and PC being executed,
-													// assumes ADDR_W=7. Otherwise debug view truncates PC to 7 bits
-			2'b01:  dbg_view = dbg_reg_data; // Register file data
-			2'b10:  dbg_view = uio_sync2; // Synchronized input pins as the core sees them
-			default:  dbg_view = core_status_view; // Core status view
+			2'b00:   dbg_view = dbg_pc_view;      // PC being executed
+			2'b01:   dbg_view = dbg_reg_data;     // Register file data
+			2'b10:   dbg_view = uio_sync2;        // Synchronized input pins as the core sees them
+			default: dbg_view = core_status_view; // Core status view
 		endcase
 	end
 

@@ -278,7 +278,7 @@ async def test_debug_views(dut):
     dut._log.info("--- inside the DELAY at 12, two CALLs deep")
     await h.run(V_PC)
     await h.clks(100)
-    h.check("PC view: stalled at 12", h.uo(), 0x80 | 12)
+    h.check("PC view: at 12 (full 8-bit PC; stall flags are in the status view)", h.uo(), 12)
     await h.set_view(V_STATUS)
     h.check("status: DELAY stall, depth 2", h.uo(), 0b1000_1000)
 
@@ -973,4 +973,61 @@ async def test_halt_in_bubble(dut):
     r3a = h.uo()
     await h.clks(70)
     h.check("R3 still counting (10 laps in 70 cycles)", (h.uo() - r3a) & 0xFF, 10)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# 256-word memory: every word loads and reads back; jumps, CALL/RET and register targets above 127
+# work; the PC wraps from 255 to 0; the PC view shows all 8 bits.
+# --------------------------------------------------------------------------------------------------
+@cocotb.test()
+async def test_full_memory(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    words = [(i * 0x9E37 + 0x1234) & 0xFFFF for i in range(256)]  # a different word at every address
+    await h.load(words)  # load() reads all 256 words back and checks them
+    await h.set_load(1)
+    await h.send_byte(0x80)
+    await h.set_load(0)
+    h.check("readback from address 128 (start address byte above 127)", await h.read_word(), words[128], 16)
+    h.summary()
+
+
+ASM_HIGH_ADDR = """
+        ADD   R6, R6, R7    ; R6 = laps that wrapped from 255 to 0 (R7 = 0 on the first pass)
+        LDI   R7, 1
+        LDI   R1, 220
+        JMPA  R1, R6, NEZ   ; after one wrap: park at 220
+        LDI   R1, 240
+        JMP   200           ; immediate target above 127
+.org 200
+        CALL  250           ; CALL above 127, RET back to 201
+        JMPA  R1, R7, NEZ   ; register target 240
+trap:   JMP   trap
+.org 220
+park:   JMP   park
+.org 240
+        LDI   R4, 0xBB
+        JMP   254
+.org 250
+        LDI   R3, 0xAA
+        RET
+.org 254
+        LDI   R5, 0xCC
+        NOP                 ; address 255: the PC wraps to 0
+"""
+
+
+@cocotb.test()
+async def test_high_addresses(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_HIGH_ADDR))
+    await h.run(V_PC)
+    await h.clks(200)
+    h.check("PC view: parked at 220 (8 bits, not 220 - 128)", h.uo(), 220)
+    for r, v, what in [(3, 0xAA, "CALL 250 ran"), (4, 0xBB, "JMPA to register target 240 ran"),
+                       (5, 0xCC, "254 ran"), (6, 1, "PC wrapped from 255 to 0 once")]:
+        await h.set_view(V_REG, r)
+        h.check(f"R{r}: {what}", h.uo(), v)
     h.summary()

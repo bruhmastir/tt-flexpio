@@ -134,7 +134,10 @@ def test_errors():
     expect_error("JMP nowhere", "not a number or known name")
     expect_error("a: NOP\na: NOP", "defined twice")
     expect_error("ADD R1, R2", "expected 3 operand")
-    expect_error("NOP\n" * 129, "holds 128")
+    expect_error("NOP\n" * 257, "holds 256")
+    expect_error("NOP\nNOP\n.org 1", "must be between")
+    w = assemble("JMP far\n.org 200\nfar: JMP far")
+    assert len(w) == 201 and w[0] == 0xD0C8 and w[1:200] == [0] * 199 and w[200] == 0xD0C8, w[:2]
     expect_error("NOP\nLDI R1", "line 2")
 
 

@@ -12,10 +12,10 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
 |---|---|
 | Process / size | IHP SG13CMOS5L, 8x4 Tiny Tapeout tiles |
 | Clock | 60 MHz target (`CLOCK_PERIOD` 16.7 ns) |
-| Instruction memory | 128 x 16-bit words, loaded through the pins |
+| Instruction memory | 256 x 16-bit words, loaded through the pins |
 | Registers | 8 x 8-bit, `R0` always reads 0 |
 | GPIO | 8 bidirectional pins (`uio[7:0]`), per-pin direction |
-| Control flow | `JMP`, conditional jumps, `CALL`/`RET` with a 4-deep return stack |
+| Control flow | `JMP`, conditional jumps, `CALL`/`RET` with a 4-deep return stack; every jump-type instruction takes exactly 2 cycles (2-stage pipeline) |
 | Timing | `DELAY` (1-2048 cycles), `WAIT` for a pin pattern |
 | Serial | Hardware shift in/out of 1-8 bits per instruction, LSB or MSB first, optional SPI clock, bit period 1-65536 clocks |
 | Observability | Debug view on `uo_out`: PC, any register, pin state, status flags |
@@ -27,7 +27,7 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
                 │
         ┌───────▼────────┐   write port   ┌──────────────────┐
  uio_in─►  loader        ├───────────────►│ instruction mem  │
-        └───────┬────────┘                │  128 x 16        │
+        └───────┬────────┘                │  256 x 16        │
                 │ readback                └────────┬─────────┘
                 ▼                                  │ instr
  uo_out ◄── debug view / readback         ┌────────▼─────────┐
@@ -75,7 +75,7 @@ The core starts halted after reset, because the instruction memory powers up wit
 
 | View | `uo_out` |
 |---|---|
-| `00` | `{stalled, PC[6:0]}` |
+| `00` | the PC of the instruction being executed (8 bits) |
 | `01` | register `R[ui_in[2:0]]` |
 | `10` | `uio` pins as the core sees them |
 | `11` | `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], 0, 0}` |
@@ -154,7 +154,7 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
 | `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (35 checks) |
-| `test/test.py` (cocotb, 12 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
+| `test/test.py` (cocotb, 14 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 
