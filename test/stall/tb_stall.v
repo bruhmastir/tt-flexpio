@@ -42,7 +42,7 @@ module tb_stall;
 
 		wait (dut.gen_cores[0].u_core.is_delay && dut.gen_cores[0].u_core.u_stall.delay_active);              // the DELAY 3 has arrived
 		repeat (2) @(posedge clk);       // let it count down a bit
-		#1 ui_in[5] = 1;                 // RESUME = 1: continue (not restart) after the halt
+		#1 ui_in[3] = 1;                 // RESUME = 1: continue (not restart) after the halt
 		   ui_in[7] = 1;                 // HALT
 		repeat (3) @(posedge clk);       // stay halted for 3 cycles
 		#1 ui_in[7] = 0;                 // release

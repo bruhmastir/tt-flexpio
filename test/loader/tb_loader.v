@@ -4,7 +4,7 @@
 // Loader test: the program arrives through the pins only (no program.hex), exactly like a real host.
 // Every check looks at pins (uo_out, uio_out/uio_oe), so this test also works in gate-level simulation.
 //
-// Pins: ui_in[7] HALT, ui_in[6] STROBE (toggle per byte), ui_in[5] RESUME, ui_in[4] LOAD,
+// Pins: ui_in[7] HALT, ui_in[6] STROBE (toggle per byte), ui_in[5] LOAD, ui_in[4] CONFIG, ui_in[3] RESUME,
 //       uio_in = byte from the host, uo_out = readback byte while halted.
 
 module tb_loader;
