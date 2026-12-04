@@ -219,10 +219,9 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// Pin Driver & Dual-Core Ownership Wiring
 	// =========================================================================
-	wire       drv_set_owner;
-	wire [7:0] drv_owner_mask;
-	wire [7:0] drv_owner_vals;
-
+	wire       drv_set_owner1;
+	wire [7:0] drv_owner_mask1;
+	wire [7:0] drv_owner_vals1;
 	wire       drv_update1;
 	wire [7:0] drv_mask1;
 	wire [7:0] drv_value1;
@@ -233,9 +232,9 @@ module tt_um_bruhmastir_flexpio (
 
 	generate
 		if (NUM_CORES == 2) begin : gen_pin_dual
-			assign drv_set_owner  = !halt && (core_set_owner[0] || core_set_owner[1]);
-			assign drv_owner_mask = core_set_owner[0] ? core_owner_mask[0] : core_owner_mask[1];
-			assign drv_owner_vals = core_set_owner[0] ? core_owner_vals[0] : core_owner_vals[1];
+			assign drv_set_owner1  = !halt && core_set_owner[1];
+			assign drv_owner_mask1 = core_owner_mask[1];
+			assign drv_owner_vals1 = core_owner_vals[1];
 
 			assign drv_update1    = core_pin_update[1] && !halt;
 			assign drv_mask1      = core_pin_mask[1];
@@ -245,9 +244,9 @@ module tt_um_bruhmastir_flexpio (
 			assign drv_alt_out1   = core_alt_out[1];
 			assign drv_alt_oe1    = core_alt_oe[1];
 		end else begin : gen_pin_single
-			assign drv_set_owner  = core_set_owner[0] && !halt;
-			assign drv_owner_mask = core_owner_mask[0];
-			assign drv_owner_vals = core_owner_vals[0];
+			assign drv_set_owner1  = 1'b0;
+			assign drv_owner_mask1 = 8'd0;
+			assign drv_owner_vals1 = 8'd0;
 			assign drv_update1    = 1'b0;
 			assign drv_mask1      = 8'h00;
 			assign drv_value1     = 8'h00;
@@ -260,13 +259,16 @@ module tt_um_bruhmastir_flexpio (
 	pin_driver u_pin_driver (
 		.clk       (clk),
 		.rst_n     (rst_n),
-		.set_owner (drv_set_owner),
-		.Rmask     (drv_owner_mask),
-		.Rowner    (drv_owner_vals),
+		.set_owner0 (core_set_owner[0] && !halt),
+		.Rmask0     (core_owner_mask[0]),
+		.Rowner0    (core_owner_vals[0]),
 		.update0   (core_pin_update[0] && !halt),
 		.mask0     (core_pin_mask[0]),
 		.value0    (core_pin_value[0]),
 		.mode0     (core_pin_mode[0]),
+		.set_owner1 (drv_set_owner1),
+		.Rmask1     (drv_owner_mask1),
+		.Rowner1    (drv_owner_vals1),
 		.update1   (drv_update1),
 		.mask1     (drv_mask1),
 		.value1    (drv_value1),

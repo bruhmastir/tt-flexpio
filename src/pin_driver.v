@@ -22,9 +22,12 @@ module pin_driver (
 	input  wire       rst_n,
 
 	// For PINOWN
-	input  wire		  set_owner,
-	input  wire [7:0] Rmask,
-	input  wire [7:0] Rowner,
+	input  wire       set_owner0,   // PINOWN executed by core 0
+	input  wire [7:0] Rmask0,
+	input  wire [7:0] Rowner0,
+	input  wire       set_owner1,   // PINOWN executed by core 1
+	input  wire [7:0] Rmask1,
+	input  wire [7:0] Rowner1,
 
 	// From each core (decoded OUT_P / OUT_I)
 	input  wire       update0,      // High for one cycle when an OUT_P / OUT_I executes, core 0
@@ -81,6 +84,13 @@ module pin_driver (
 	wire [7:0] next_out1 = (mask1 & value1) | (~mask1 & unsel_out1);
 	wire [7:0] next_oe1  =  mask1           | (~mask1 & unsel_oe1);
 
+	// Both PINOWNs in one cycle both apply; on a pin both name, core 0 wins
+	wire [7:0] own0 = {8{set_owner0}} & Rmask0;   // pins core 0's PINOWN moves
+	wire [7:0] own1 = {8{set_owner1}} & Rmask1;   // pins core 1's PINOWN moves
+	wire [7:0] owner_next = (own0 & {8{Rowner0[0]}})
+	                      | (~own0 & own1 & {8{Rowner1[0]}})
+	                      | (~own0 & ~own1 & owner);
+
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
 			out_r <= 8'h00;
@@ -89,8 +99,7 @@ module pin_driver (
 		end else begin
 			// Owner and pin state update independently: an OUT in the same cycle as a PINOWN
 			// still applies, using the old owner (apply0/apply1 read owner before the edge)
-			if (set_owner)
-				owner <= (owner & ~Rmask) | (Rmask & {8{Rowner[0]}});
+			owner <= owner_next;
 			out_r <= (apply0 & next_out0) | (apply1 & next_out1) | (~(apply0 | apply1) & out_r);
 			oe_r  <= (apply0 & next_oe0)  | (apply1 & next_oe1)  | (~(apply0 | apply1) & oe_r);
 		end
