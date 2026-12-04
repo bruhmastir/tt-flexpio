@@ -40,6 +40,7 @@ class Host:
     def __init__(self, dut):
         self.dut = dut
         self.ui = 0
+        self.dbg_core = 0
         self.uio = 0
         self.cyc = 0
         self.errors = 0
@@ -80,6 +81,7 @@ class Host:
     async def reset(self):
         self.dut.ena.value = 1
         self.ui = 0
+        self.dbg_core = 0   # core shown by the debug view while running (ui[3])
         self.dut.ui_in.value = 0
         self.set_uio(0)
         self.dut.rst_n.value = 0
@@ -87,9 +89,25 @@ class Host:
         self.dut.rst_n.value = 1
         await self.clks(2)
 
-    async def set_halt(self, v):
+    async def set_halt(self, v, core=None):
+        """HALT (ui[7]). When HALT rises the chip samples the halt mode (ui[6], shared with STROBE)
+        and the core number (ui[2:0]): core=None halts every core, core=n halts only core n."""
+        if v:
+            self._set_ui_bit(6, core is not None)
+            if core is not None:
+                self.ui = (self.ui & ~0x07) | (core & 7)
+                self.dut.ui_in.value = self.ui
+            await self.clks(SETTLE)
         self._set_ui_bit(7, v)
-        await self.clks(SETTLE)
+        if v:
+            await self.clks(SETTLE)
+        else:
+            # ui[3] was RESUME, read when HALT falls; it goes through the same sync flops as HALT,
+            # so changing it one clock later is safe. While running it selects the core the debug
+            # view shows, so put it back on the watched core.
+            await self.clks(1)
+            self._set_ui_bit(3, self.dbg_core)
+            await self.clks(SETTLE - 1)
 
     async def set_load(self, v, config=0):
         """LOAD (ui[5]). When LOAD rises the chip latches CONFIG (ui[4]): 1 = config registers,
@@ -503,12 +521,16 @@ async def test_serial_slow_halt(dut):
     await h.clks(1000)
     h.check("pin 0 drives the 1 bit", int(h.pad_bit(0) == "1"), 1)
     h.set_resume(1)
+    h._set_ui_bit(6, 0)  # all-core halt mode
+    await h.clks(SETTLE)
     h._set_ui_bit(7, 1)  # halt for exactly 200 cycles (both edges see the same sync delay)
     await h.clks(100)
     h.check_pad("all pads released while halted", "zzzzzzzz")
     await h.clks(100)
     h._set_ui_bit(7, 0)
-    await h.clks(8)
+    await h.clks(1)
+    h._set_ui_bit(3, 0)  # RESUME (synced in step with HALT) back to debug core 0
+    await h.clks(7)
     h.check("still busy after resume", int(h.busy()), 1)
     h.check("pin 0 still drives 1", int(h.pad_bit(0) == "1"), 1)
 
@@ -1219,11 +1241,13 @@ async def test_pinown(dut):
     own1 = prog.index(assemble("PINOWN R2, R3")[0])
     await h.load(prog)
     await h.run()
-    await h.wait_for(lambda: h.pad() == "00000011", 100, "pins 0, 1 kept at 1, the rest driven 0")
+    # Core 1 is disabled (halted), so the pins it owns are released: pins 0, 1 read z, and core 0
+    # must not drive them (ZERO mode and OUT_S included)
+    await h.wait_for(lambda: h.pad() == "000000zz", 100, "pins 0, 1 released to core 1, the rest driven 0")
     bad = 0
     for _ in range(200):        # covers the whole OUT_S (8 bits x 4 clocks) and part of the DELAY
         await h.clks(1)
-        bad += h.pad() != "00000011"
+        bad += h.pad() != "000000zz"
     h.check("cycles where core 0 changed a pin it gave away (OUT_S included)", bad, 0)
     await h.wait_for(lambda: h.pad() == "00000000", 400, "pins handed back: OUT_P clears 3:0")
     h.check_pad("after PINOWN back to core 0", "00000000")
@@ -1330,4 +1354,185 @@ async def test_config(dut):
     await h.run()
     await h.wait_for(lambda: h.pad_bit(0) == "1", 100, "pin 0 high")
     h.check_pad("core 0 enabled again: runs", "11111111")
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Two cores (step 6b part 6). Core 0 (at 0) squares pin 0, core 1 (at 0x80) squares pin 4, each with
+# its own period. Pins 7-4 belong to core 1 (host config). Checks: both run at once and each stays
+# cycle-exact; neither touches the other's pins (core 1 also uses ZERO and Z modes); halting ONE core
+# leaves the other untouched (no glitch, same period) and releases only the halted core's pins;
+# RESUME = 1 continues the halted core; the debug view follows the core in ui[3]; config writes are
+# ignored in one-core mode; PINOWN hands a pin from a running core to the other.
+# --------------------------------------------------------------------------------------------------
+ASM_CORE0_SQ = """
+        LDI   R1, 0x0F
+loop:   OUT_I 1, 0x01
+        DELAY 6
+        OUT_I 0, 0x01
+        DELAY 6
+        JMP   loop
+"""
+
+ASM_CORE1_SQ = """
+        .org  0x80
+        LDI   R1, 0xF0
+        OUT_P R0, R1, Z      ; pins 7-4 = 0 (outputs), unselected pins released: only core 1's may change
+        LDI   R2, 0x10
+        LDI   R5, 0x55
+loop:   OUT_P R2, R2         ; pin 4 = 1 (hold the rest)
+        DELAY 10
+        OUT_P R0, R2, ZERO   ; pin 4 = 0, unselected driven 0: only core 1's pins may change
+        DELAY 10
+        JMP   loop
+"""
+
+
+# Expected (level, cycles) runs: high = OUT_I/OUT_P + DELAY, low adds the 2-cycle JMP
+SQ0 = {("1", 7), ("0", 9)}
+SQ1 = {("1", 11), ("0", 13)}
+
+
+def periods(levels):
+    """Lengths of the runs of equal levels, dropping the first and last (partial) runs and any
+    released (z) samples before the pin starts being driven."""
+    while levels and levels[0] == "z":
+        levels = levels[1:]
+    runs, n = [], 1
+    for a, b in zip(levels, levels[1:]):
+        if a == b:
+            n += 1
+        else:
+            runs.append((a, n))
+            n = 1
+    return runs[1:]
+
+
+async def record(h, n):
+    out = []
+    for _ in range(n):
+        await h.clks(1)
+        out.append(h.pad())
+    return out
+
+
+async def load_two_cores(h):
+    await h.set_halt(1)
+    await h.load(assemble(ASM_CORE0_SQ))
+    await h.load(assemble(ASM_CORE1_SQ)[0x80:], addr=0x80)
+    await h.write_config(0x01, 0xF0)   # pins 7-4 to core 1
+    await h.write_config(0x00, 0x03)   # both cores enabled
+    await h.run()
+
+
+def run_lengths(pads, pin):
+    return periods([p[7 - pin] for p in pads])
+
+
+@cocotb.test()
+async def test_dual_core(dut):
+    h = await start(dut)
+    await load_two_cores(h)
+    pads = await record(h, 400)
+    p0, p4 = run_lengths(pads, 0), run_lengths(pads, 4)
+    h.check("core 0: square wave on pin 0", int(len(p0) >= 8 and set(p0[:-1]) == SQ0), 1)
+    h.check("core 1: square wave on pin 4", int(len(p4) >= 6 and set(p4[:-1]) == SQ1), 1)
+    h.check("pins 3-1 never driven by core 1 (ZERO/Z modes)",
+            int(all(p[4:7] == "zzz" for p in pads)), 1)
+    h.check("pins 7-5 held at 0 by core 1", int(all(p[0:3] == "000" for p in pads[20:])), 1)
+
+    # Debug view follows ui[3]: core 1's R5 = 55, core 0's R5 = 00; core 1's PC is >= 0x80
+    await h.set_view(V_REG, 5)
+    h.check("debug core 0: R5", h.uo(), 0x00)
+    h.dbg_core = 1
+    h._set_ui_bit(3, 1)
+    await h.clks(SETTLE)
+    h.check("debug core 1: R5", h.uo(), 0x55)
+    await h.set_view(V_PC)
+    h.check("debug core 1: PC in core 1's half", int(h.uo() >= 0x80), 1)
+    h.dbg_core = 0
+    h._set_ui_bit(3, 0)
+    await h.set_view(V_PC)
+    h.check("debug core 0: PC in core 0's half", int(h.uo() < 0x80), 1)
+    h.summary()
+
+
+@cocotb.test()
+async def test_one_core_halt(dut):
+    h = await start(dut)
+    await load_two_cores(h)
+    await h.clks(50)
+
+    # Halt core 1 alone, record across the halt edge and while halted
+    rec = cocotb.start_soon(record(h, 300))   # record straight through the halt edge
+    await h.clks(20)
+    await h.set_halt(1, core=1)
+    pads = await rec
+    p0 = run_lengths(pads, 0)
+    h.check("core 1 halted: core 0 still exact on pin 0", int(set(p0[:-1]) == SQ0), 1)
+    h.check("core 1 halted: pin 4 released", int(h.pad_bit(4) == "z"), 1)
+    h.check("core 1 halted: core 0's pins 3-1 untouched", int(h.pad()[4:7] == "zzz"), 1)
+
+    # Config writes are ignored in one-core mode
+    await h.set_load(1, config=1)
+    await h.send_byte(0x00)
+    await h.send_word(0x0000)          # would disable both cores
+    await h.set_load(0)
+    h.check("one-core mode: config write ignored (core 0 still runs)",
+            int(set(run_lengths(await record(h, 100), 0)[:-1]) == SQ0), 1)
+
+    # Resume core 1 (RESUME = 1): it continues, both square waves again
+    h.set_resume(1)
+    await h.set_halt(0)
+    h.set_resume(0)
+    pads = await record(h, 300)
+    p4 = run_lengths(pads, 4)
+    h.check("core 1 resumed: square wave on pin 4", int(len(p4) >= 6 and set(p4[:-1]) == SQ1), 1)
+
+    # Now halt core 0 alone: core 1 keeps going, core 0's pin 0 released
+    rec = cocotb.start_soon(record(h, 300))
+    await h.clks(20)
+    await h.set_halt(1, core=0)
+    pads = await rec
+    p4 = run_lengths(pads, 4)
+    h.check("core 0 halted: core 1 still exact on pin 4", int(set(p4[:-1]) == SQ1), 1)
+    h.check("core 0 halted: pin 0 released", int(h.pad_bit(0) == "z"), 1)
+    h.check("core 0 halted: pins 7-5 still held by core 1", int(h.pad()[0:3] == "000"), 1)
+    h.set_resume(1)
+    await h.set_halt(0)
+    pads = await record(h, 200)
+    p0 = run_lengths(pads, 0)
+    h.check("core 0 resumed: square wave on pin 0", int(len(p0) >= 8 and set(p0[:-1]) == SQ0), 1)
+    h.summary()
+
+
+@cocotb.test()
+async def test_pinown_dual(dut):
+    # Core 1 owns pin 4 and hands it to core 0 with PINOWN; core 0 then drives it.
+    c0 = """
+        LDI   R1, 0x10
+wait:   OUT_P R1, R1          ; try to drive pin 4 high every 4 cycles (ignored until core 0 owns it)
+        DELAY 2
+        JMP   wait
+"""
+    c1 = """
+        .org  0x80
+        LDI   R1, 0x10
+        OUT_P R0, R1          ; pin 4 = 0
+        DELAY 100
+        LDI   R3, 0
+        PINOWN R1, R3         ; pin 4 -> core 0
+park:   JMP   park
+"""
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(c0))
+    await h.load(assemble(c1)[0x80:], addr=0x80)
+    await h.write_config(0x01, 0x10)
+    await h.write_config(0x00, 0x03)
+    await h.run()
+    await h.clks(40)
+    h.check("pin 4 owned by core 1: core 0's OUT_P ignored", int(h.pad_bit(4) == "0"), 1)
+    await h.wait_for(lambda: h.pad_bit(4) == "1", 300, "core 0 drives pin 4 after the handover")
+    h.check("after PINOWN from core 1: core 0 drives pin 4", int(h.pad_bit(4) == "1"), 1)
     h.summary()

@@ -17,7 +17,8 @@ task wait_clks(input integer n);
 	end
 endtask
 
-task set_halt(input v);   begin ui_in[7] = v; wait_clks(SETTLE); end endtask
+// HALT rising samples the halt mode (ui_in[6], shared with STROBE): these benches halt every core
+task set_halt(input v);   begin if (v) begin ui_in[6] = 0; wait_clks(SETTLE); end ui_in[7] = v; wait_clks(SETTLE); end endtask
 // LOAD rising latches CONFIG (ui_in[4]); it is also a debug-view bit, so clear it first (program memory)
 task set_load(input v);   begin if (v) begin ui_in[4] = 0; wait_clks(SETTLE); end ui_in[5] = v; wait_clks(SETTLE); end endtask
 task set_resume(input v); begin ui_in[3] = v; end endtask   // only sampled when HALT falls
