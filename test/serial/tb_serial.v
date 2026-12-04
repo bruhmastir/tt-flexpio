@@ -199,6 +199,8 @@ module tb_serial;
 		wait_clks(1000);
 		check8("pin 0 drives the 1 bit", {7'd0, pad[0]}, 8'h01);
 		set_resume(1);
+		ui_in[6] = 0;                         // all-core halt mode (sampled when HALT rises)
+		wait_clks(SETTLE);
 		ui_in[7] = 1;                         // halt for exactly 200 cycles (both edges see the same sync delay)
 		wait_clks(100);
 		checks = checks + 1;
@@ -206,7 +208,9 @@ module tb_serial;
 		else begin $display("FAIL  pad 0 = %b while halted, expected z", pad[0]); errors = errors + 1; end
 		wait_clks(100);
 		ui_in[7] = 0;
-		wait_clks(8);
+		wait_clks(1);
+		ui_in[3] = 0;                         // RESUME (synced in step with HALT) back to debug core 0
+		wait_clks(7);
 		check8("still busy after resume", {7'd0, uo_out[5]}, 8'h01);
 		check8("pin 0 still drives 1", {7'd0, pad[0]}, 8'h01);
 		@(negedge uo_out[5]); t_fall = cyc;

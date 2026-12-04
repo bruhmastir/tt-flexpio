@@ -56,7 +56,8 @@ module pin_driver (
 
 	// To the pads
 	output wire [7:0] pin_out,
-	output wire [7:0] pin_oe       // 1 = output, 0 = input / high-Z
+	output wire [7:0] pin_oe,      // 1 = output, 0 = input / high-Z
+	output wire [7:0] pin_owner    // current owner of each pin (top level releases a halted core's pins)
 );
 
 	reg [7:0] out_r;   // Levels set by instructions
@@ -117,5 +118,6 @@ module pin_driver (
 
 	assign pin_out = (alt_sel_eff & alt_out_eff) | (~alt_sel_eff & out_r);
 	assign pin_oe  = (alt_sel_eff & alt_oe_eff)  | (~alt_sel_eff & oe_r);
+	assign pin_owner = owner;
 
 endmodule

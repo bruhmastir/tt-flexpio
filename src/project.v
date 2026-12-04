@@ -21,7 +21,7 @@ module tt_um_bruhmastir_flexpio (
 	// Parameters
 	// =========================================================================
 	localparam ADDR_W    = 8;
-	localparam NUM_CORES = 1; // Set to 1 or 2
+	localparam NUM_CORES = 2; // Set to 1 or 2
 
 	// =========================================================================
 	// Input Synchronization & Control Edge Detection
@@ -67,9 +67,23 @@ module tt_um_bruhmastir_flexpio (
 	// so it is valid by the time `halt` rises one cycle later.
 	wire halt_rise_s1 = ui_in_sync1[7] & ~ui_in_sync2[7];
 
-	// Part 3: every core is selected (all-core mode). Part 5 replaces this with the
-	// mode pin and the core number.
-	wire [NUM_CORES-1:0] sel_now = {NUM_CORES{1'b1}};
+	// Halt mode (ui[6]) and core number (ui[2:0]), sampled with HALT at the sync1 stage:
+	//   mode 0 = all cores halt; mode 1 = only core `ui[2:0]` halts (low bits only: 2 cores use ui[0]).
+	wire       mode_now = ui_in_sync1[6];
+	wire [2:0] core_now = ui_in_sync1[2:0] & (NUM_CORES - 1);
+	reg  [NUM_CORES-1:0] sel_now;
+	integer k;
+	always @(*) begin
+		for (k = 0; k < NUM_CORES; k = k + 1)
+			sel_now[k] = !mode_now || (core_now == k);
+	end
+
+	// One-core mode, latched with the selection; holds until the next HALT rise
+	reg one_core_q;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n)            one_core_q <= 1'b0;
+		else if (halt_rise_s1) one_core_q <= mode_now;
+	end
 
 	reg  [NUM_CORES-1:0] sel_q;
 	wire [NUM_CORES-1:0] sel_d = halt_rise_s1 ? sel_now : sel_q;   // value sel_q takes next
@@ -90,7 +104,7 @@ module tt_um_bruhmastir_flexpio (
 		else if (halt_rise) config_mode <= 1'b0;
 		else if (load_rise) config_mode <= ui_in_sync2[4];
 	end
-	wire cfg_we      = load_we &&  config_mode;   // to config_regs
+	wire cfg_we      = load_we &&  config_mode && !one_core_q;   // config only in all-core mode
 	wire mem_load_we = load_we && !config_mode;   // to the memory port mux
 
 	wire [NUM_CORES-1:0] enabled;
@@ -149,6 +163,7 @@ module tt_um_bruhmastir_flexpio (
 	// Pin Driver
 	wire [7:0]        pin_out;
 	wire [7:0]        pin_oe;
+	wire [7:0]        pin_owner;
 
 	// =========================================================================
 	// Per-Core Interconnect Arrays (0 to NUM_CORES-1)
@@ -198,7 +213,7 @@ module tt_um_bruhmastir_flexpio (
 				.halt         (halt_c[i]),
 				.halt_fall    (halt_fall_c[i]),
 				.resume       (resume),
-				.instr        (instr0),
+				.instr        ((i == 0) ? instr0 : instr1),
 				.ui_in_pins   (ui_in_sync2),
 				.uio_pins     (uio_sync2),
 				.pc_f         (core_pc_f[i]),
@@ -230,12 +245,46 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// IMEM Arbitration (Loader vs. Core(s))
 	// =========================================================================
-	// Port 0: the loader when halted, otherwise core 0
-	assign imem_raddr0 = halt_imem_q[0]   ? load_raddr : core_pc_f[0];
-	assign imem_ren0   = halt_c[0]        ? 1'b1       : core_imem_ren[0];
-	assign imem_we0    = halt_c[0]        ? mem_load_we : core_imem_we[0];
-	assign imem_waddr0 = halt_c[0]        ? load_waddr : core_imem_waddr[0];
-	assign imem_wdata0 = halt_c[0]        ? load_wdata : core_imem_wdata[0];
+	// Each core fetches and STOREs through its own port. The loader writes and reads through ONE
+	// port: core 0's in all-core mode, the halted core's in one-core mode (never a running core's).
+	// A halted core's port reads the loader address; only the loader's port is used for readback.
+	wire [NUM_CORES-1:0] ld_port;
+	generate
+		if (NUM_CORES == 2) begin : gen_ld_dual
+			assign ld_port = one_core_q ? sel_q : 2'b01;
+		end else begin : gen_ld_single
+			assign ld_port = 1'b1;
+		end
+	endgenerate
+
+	assign imem_raddr0 = halt_imem_q[0] ? load_raddr : core_pc_f[0];
+	assign imem_ren0   = halt_c[0]      ? 1'b1       : core_imem_ren[0];
+	assign imem_we0    = halt_c[0]      ? (mem_load_we && ld_port[0]) : core_imem_we[0];
+	assign imem_waddr0 = halt_c[0]      ? load_waddr : core_imem_waddr[0];
+	assign imem_wdata0 = halt_c[0]      ? load_wdata : core_imem_wdata[0];
+
+	wire [ADDR_W-1:0] imem_raddr1;
+	wire              imem_ren1, imem_we1;
+	wire [ADDR_W-1:0] imem_waddr1;
+	wire [15:0]       imem_wdata1;
+	wire [15:0]       instr_ld;      // the word the loader reads back
+	generate
+		if (NUM_CORES == 2) begin : gen_port1
+			assign imem_raddr1 = halt_imem_q[1] ? load_raddr : core_pc_f[1];
+			assign imem_ren1   = halt_c[1]      ? 1'b1       : core_imem_ren[1];
+			assign imem_we1    = halt_c[1]      ? (mem_load_we && ld_port[1]) : core_imem_we[1];
+			assign imem_waddr1 = halt_c[1]      ? load_waddr : core_imem_waddr[1];
+			assign imem_wdata1 = halt_c[1]      ? load_wdata : core_imem_wdata[1];
+			assign instr_ld    = ld_port[1] ? instr1 : instr0;
+		end else begin : gen_port1_off
+			assign imem_raddr1 = {ADDR_W{1'b0}};
+			assign imem_ren1   = 1'b0;
+			assign imem_we1    = 1'b0;
+			assign imem_waddr1 = {ADDR_W{1'b0}};
+			assign imem_wdata1 = 16'h0000;
+			assign instr_ld    = instr0;
+		end
+	endgenerate
 
 	imem #(
 		.ADDR_W(ADDR_W)
@@ -248,12 +297,12 @@ module tt_um_bruhmastir_flexpio (
 		.waddr0 (imem_waddr0),
 		.wdata0 (imem_wdata0),
 		.instr0 (instr0),
-		// Port 1: core 1, tied off until NUM_CORES = 2
-		.ren1   (1'b0),
-		.raddr1 ({ADDR_W{1'b0}}),
-		.we1    (1'b0),
-		.waddr1 ({ADDR_W{1'b0}}),
-		.wdata1 (16'h0000),
+		// Port 1: core 1, or the loader when core 1 is halted alone
+		.ren1   (imem_ren1),
+		.raddr1 (imem_raddr1),
+		.we1    (imem_we1),
+		.waddr1 (imem_waddr1),
+		.wdata1 (imem_wdata1),
 		.instr1 (instr1)
 	);
 
@@ -323,7 +372,8 @@ module tt_um_bruhmastir_flexpio (
 		.host_owner_we (cfg_owner_we),
 		.host_owner    (cfg_owners),
 		.pin_out   (pin_out),
-		.pin_oe    (pin_oe)
+		.pin_oe    (pin_oe),
+		.pin_owner (pin_owner)
 	);
 	// =========================================================================
 	// Program Loader
@@ -338,7 +388,7 @@ module tt_um_bruhmastir_flexpio (
 		.load_fall     (load_fall),
 		.strobe_edge   (strobe_edge),
 		.data_in       (uio_sync2),
-		.instr         (config_mode ? {8'h00, cfg_rdata} : instr0),   // readback: config or memory
+		.instr         (config_mode ? {8'h00, cfg_rdata} : instr_ld),   // readback: config or memory
 		.load_we       (load_we),
 		.load_waddr    (load_waddr),
 		.load_wdata    (load_wdata),
@@ -360,29 +410,30 @@ module tt_um_bruhmastir_flexpio (
 		.rdata    (cfg_rdata)
 	);
 	// =========================================================================
-	// Debug View Mux (Currently observing Core 0)
+	// Debug View Mux: core `ui[3]` (debug core select, while running)
 	// =========================================================================
-	wire       dbg_stall = core_delay_stall[0] || core_wait_stall[0] || core_busy[0];
+	wire       dbg_c     = (NUM_CORES == 2) ? ui_in_sync2[3] : 1'b0;
+	wire       dbg_stall = core_delay_stall[dbg_c] || core_wait_stall[dbg_c] || core_busy[dbg_c];
 	wire [7:0] core_status_view = {
-		core_delay_stall[0],
-		core_wait_stall[0],
-		core_busy[0],
-		core_stack_depth[0],
+		core_delay_stall[dbg_c],
+		core_wait_stall[dbg_c],
+		core_busy[dbg_c],
+		core_stack_depth[dbg_c],
 		2'b00
 	};
 	wire [7:0] dbg_pc_view;
 	generate
 		if (ADDR_W >= 8) begin : gen_dbg_pc_8bit
-			assign dbg_pc_view = core_pc_e[0][7:0];
+			assign dbg_pc_view = core_pc_e[dbg_c][7:0];
 		end else begin : gen_dbg_pc_7bit
-			assign dbg_pc_view = {dbg_stall, core_pc_e[0][6:0]};
+			assign dbg_pc_view = {dbg_stall, core_pc_e[dbg_c][6:0]};
 		end
 	endgenerate
 	reg [7:0] dbg_view;
 	always @(*) begin
 		case (dbg_sel)
 			2'b00:   dbg_view = dbg_pc_view;
-			2'b01:   dbg_view = core_dbg_reg_data[0];
+			2'b01:   dbg_view = core_dbg_reg_data[dbg_c];
 			2'b10:   dbg_view = uio_sync2;
 			default: dbg_view = core_status_view;
 		endcase
@@ -396,6 +447,16 @@ module tt_um_bruhmastir_flexpio (
 		else        uo_out_r <= halt ? readback_byte : dbg_view;
 	end
 	assign uo_out = uo_out_r;
+	// Pins owned by a halted core (including a disabled one, or every core before the first
+	// HALT pulse) are released, so the host can drive them; the running core's pins keep working.
+	wire [7:0] halted_pins;
+	generate
+		if (NUM_CORES == 2) begin : gen_hp_dual
+			assign halted_pins = (~pin_owner & {8{halt_c[0]}}) | (pin_owner & {8{halt_c[1]}});
+		end else begin : gen_hp_single
+			assign halted_pins = {8{halt_c[0]}} | pin_owner;   // pins owned by the absent core 1 stay released
+		end
+	endgenerate
 	reg [7:0] uio_out_r, uio_oe_r;
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
@@ -403,11 +464,11 @@ module tt_um_bruhmastir_flexpio (
 			uio_oe_r  <= 8'd0;
 		end else begin
 			uio_out_r <= pin_out;
-			uio_oe_r  <= halt ? 8'd0 : pin_oe;
+			uio_oe_r  <= pin_oe & ~halted_pins;   // a halted core's pins are released
 		end
 	end
 	assign uio_out = uio_out_r;
 	assign uio_oe  = uio_oe_r;
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, strobe, instr1, 1'b0};
+	wire _unused = &{ena, strobe, 1'b0};
 endmodule
