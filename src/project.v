@@ -98,12 +98,13 @@ module tt_um_bruhmastir_flexpio (
 	wire [7:0]        readback_byte;
 
 	// Instruction Memory
-	wire [ADDR_W-1:0] imem_waddr;
-	wire [15:0]       imem_wdata;
-	wire              imem_we;
-	wire [ADDR_W-1:0] imem_raddr;
-	wire              imem_ren;
-	wire [15:0]       instr;
+	wire [ADDR_W-1:0] imem_waddr0;
+	wire [15:0]       imem_wdata0;
+	wire              imem_we0;
+	wire [ADDR_W-1:0] imem_raddr0;
+	wire              imem_ren0;
+	wire [15:0]       instr0;
+	wire [15:0]       instr1;
 
 	// Pin Driver
 	wire [7:0]        pin_out;
@@ -156,7 +157,7 @@ module tt_um_bruhmastir_flexpio (
 				.halt         (halt),
 				.halt_fall    (halt_fall),
 				.resume       (resume),
-				.instr        (instr),
+				.instr        (instr0),
 				.ui_in_pins   (ui_in_sync2),
 				.uio_pins     (uio_sync2),
 				.pc_f         (core_pc_f[i]),
@@ -188,34 +189,31 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// IMEM Arbitration (Loader vs. Core(s))
 	// =========================================================================
-	// When halted, the loader owns IMEM read/write ports.
-	// TODO: If NUM_CORES == 2, update imem to dual-read or time-multiplex core_pc_f[0]/[1].
-	assign imem_raddr = halt_imem_q ? load_raddr : core_pc_f[0];
-	assign imem_ren   = halt        ? 1'b1       : core_imem_ren[0];
-
-	generate
-		if (NUM_CORES == 2) begin : gen_imem_wr_dual
-			// Priority to Core 0 on simultaneous self-modifying writes when running
-			assign imem_we    = halt ? load_we    : (core_imem_we[0] | core_imem_we[1]);
-			assign imem_waddr = halt ? load_waddr : (core_imem_we[0] ? core_imem_waddr[0] : core_imem_waddr[1]);
-			assign imem_wdata = halt ? load_wdata : (core_imem_we[0] ? core_imem_wdata[0] : core_imem_wdata[1]);
-		end else begin : gen_imem_wr_single
-			assign imem_we    = halt ? load_we    : core_imem_we[0];
-			assign imem_waddr = halt ? load_waddr : core_imem_waddr[0];
-			assign imem_wdata = halt ? load_wdata : core_imem_wdata[0];
-		end
-	endgenerate
+	// Port 0: the loader when halted, otherwise core 0
+	assign imem_raddr0 = halt_imem_q ? load_raddr : core_pc_f[0];
+	assign imem_ren0   = halt        ? 1'b1       : core_imem_ren[0];
+	assign imem_we0    = halt        ? load_we    : core_imem_we[0];
+	assign imem_waddr0 = halt        ? load_waddr : core_imem_waddr[0];
+	assign imem_wdata0 = halt        ? load_wdata : core_imem_wdata[0];
 
 	imem #(
 		.ADDR_W(ADDR_W)
 	) u_instr_mem (
-		.clk   (clk),
-		.waddr (imem_waddr),
-		.wdata (imem_wdata),
-		.we    (imem_we),
-		.raddr (imem_raddr),
-		.ren   (imem_ren),
-		.instr (instr)
+		.clk    (clk),
+		// Port 0: core 0 / loader
+		.ren0   (imem_ren0),
+		.raddr0 (imem_raddr0),
+		.we0    (imem_we0),
+		.waddr0 (imem_waddr0),
+		.wdata0 (imem_wdata0),
+		.instr0 (instr0),
+		// Port 1: core 1, tied off until NUM_CORES = 2
+		.ren1   (1'b0),
+		.raddr1 ({ADDR_W{1'b0}}),
+		.we1    (1'b0),
+		.waddr1 ({ADDR_W{1'b0}}),
+		.wdata1 (16'h0000),
+		.instr1 (instr1)
 	);
 
 	// =========================================================================
@@ -295,7 +293,7 @@ module tt_um_bruhmastir_flexpio (
 		.load_fall     (load_fall),
 		.strobe_edge   (strobe_edge),
 		.data_in       (uio_sync2),
-		.instr         (instr),
+		.instr         (instr0),
 		.load_we       (load_we),
 		.load_waddr    (load_waddr),
 		.load_wdata    (load_wdata),
@@ -352,5 +350,5 @@ module tt_um_bruhmastir_flexpio (
 	assign uio_out = uio_out_r;
 	assign uio_oe  = uio_oe_r;
 	// List all unused inputs to prevent warnings
-	wire _unused = &{ena, strobe, 1'b0};
+	wire _unused = &{ena, strobe, instr1, 1'b0};
 endmodule
