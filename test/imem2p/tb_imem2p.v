@@ -1,0 +1,109 @@
+`timescale 1ns/1ps
+`default_nettype none
+
+// Two-port imem bench (step 6b part 1): drives both ports of imem.v directly.
+// Checks: writes on both ports at once, same-address write (port 0 wins),
+// and forwarding of a pending write to a read on either port.
+module tb_imem2p;
+	localparam ADDR_W = 8;
+
+	reg               clk = 0;
+	reg               ren0 = 0, ren1 = 0, we0 = 0, we1 = 0;
+	reg  [ADDR_W-1:0] raddr0 = 0, raddr1 = 0, waddr0 = 0, waddr1 = 0;
+	reg  [15:0]       wdata0 = 0, wdata1 = 0;
+	wire [15:0]       instr0, instr1;
+	integer           errors = 0;
+
+	always #5 clk = ~clk;
+
+	imem #(.ADDR_W(ADDR_W)) dut (
+		.clk(clk),
+		.ren0(ren0), .raddr0(raddr0), .we0(we0), .waddr0(waddr0), .wdata0(wdata0), .instr0(instr0),
+		.ren1(ren1), .raddr1(raddr1), .we1(we1), .waddr1(waddr1), .wdata1(wdata1), .instr1(instr1)
+	);
+
+	task check(input [15:0] got, input [15:0] exp, input [8*40-1:0] what);
+		if (got !== exp) begin
+			$display("FAIL %0s: got %h, expected %h", what, got, exp);
+			errors = errors + 1;
+		end
+	endtask
+
+	// One write cycle on each port (we = 0 to skip a port)
+	task write2(input e0, input [ADDR_W-1:0] a0, input [15:0] d0,
+	            input e1, input [ADDR_W-1:0] a1, input [15:0] d1);
+		begin
+			@(negedge clk);
+			we0 = e0; waddr0 = a0; wdata0 = d0;
+			we1 = e1; waddr1 = a1; wdata1 = d1;
+			@(negedge clk);
+			we0 = 0; we1 = 0;
+		end
+	endtask
+
+	// Read both ports, settle well after the registered writes have landed
+	task read2(input [ADDR_W-1:0] a0, input [ADDR_W-1:0] a1);
+		begin
+			@(negedge clk); @(negedge clk);
+			ren0 = 1; ren1 = 1; raddr0 = a0; raddr1 = a1;
+			@(negedge clk);
+			ren0 = 0; ren1 = 0;
+		end
+	endtask
+
+	initial begin
+		// 1. Both ports write different addresses in the same cycle; each port reads both
+		write2(1, 8'h10, 16'hAAAA, 1, 8'h20, 16'hBBBB);
+		read2(8'h10, 8'h20);
+		check(instr0, 16'hAAAA, "port 0 write, read on port 0");
+		check(instr1, 16'hBBBB, "port 1 write, read on port 1");
+		read2(8'h20, 8'h10);
+		check(instr0, 16'hBBBB, "port 1 write, read on port 0");
+		check(instr1, 16'hAAAA, "port 0 write, read on port 1");
+
+		// 2. Same address, same cycle: port 0 wins in the array
+		write2(1, 8'h30, 16'h0000, 1, 8'h30, 16'h1111);
+		read2(8'h30, 8'h30);
+		check(instr0, 16'h0000, "same-address write, port 0 wins (rd 0)");
+		check(instr1, 16'h0000, "same-address write, port 0 wins (rd 1)");
+
+		// 3. Forwarding: read in the cycle the registered write lands (array still old)
+		//    a) port 1 writes, port 0 reads it
+		@(negedge clk);
+		we1 = 1; waddr1 = 8'h40; wdata1 = 16'hC0DE;
+		@(negedge clk);
+		we1 = 0; ren0 = 1; raddr0 = 8'h40;
+		@(negedge clk);
+		ren0 = 0;
+		check(instr0, 16'hC0DE, "forward port 1 write to port 0 read");
+		//    b) port 0 writes, port 1 reads it
+		@(negedge clk);
+		we0 = 1; waddr0 = 8'h41; wdata0 = 16'hBEEF;
+		@(negedge clk);
+		we0 = 0; ren1 = 1; raddr1 = 8'h41;
+		@(negedge clk);
+		ren1 = 0;
+		check(instr1, 16'hBEEF, "forward port 0 write to port 1 read");
+		//    c) both write the same address, forward must agree with the array (port 0)
+		@(negedge clk);
+		we0 = 1; waddr0 = 8'h50; wdata0 = 16'h5A5A;
+		we1 = 1; waddr1 = 8'h50; wdata1 = 16'hA5A5;
+		@(negedge clk);
+		we0 = 0; we1 = 0; ren0 = 1; ren1 = 1; raddr0 = 8'h50; raddr1 = 8'h50;
+		@(negedge clk);
+		ren0 = 0; ren1 = 0;
+		check(instr0, 16'h5A5A, "same-address forward, port 0 wins (rd 0)");
+		check(instr1, 16'h5A5A, "same-address forward, port 0 wins (rd 1)");
+
+		// 4. ren low holds the output
+		@(negedge clk);
+		raddr0 = 8'h10; raddr1 = 8'h20;
+		@(negedge clk);
+		check(instr0, 16'h5A5A, "ren0 = 0 holds instr0");
+		check(instr1, 16'h5A5A, "ren1 = 0 holds instr1");
+
+		if (errors == 0) $display("ALL PASS");
+		else             $display("%0d FAILURES", errors);
+		$finish;
+	end
+endmodule

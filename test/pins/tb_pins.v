@@ -32,7 +32,7 @@ module tb_pins;
 	integer cycle = 0;
 	always @(posedge clk) begin
 		$display("cycle %0d  pc=%0d  instr=%h  r5=%h  uio_out=%b uio_oe=%b  pad=%b  halt=%b",
-		         cycle, dut.gen_cores[0].u_core.pc_e, dut.instr, dut.gen_cores[0].u_core.u_reg_file.regs[5], dut.uio_out, dut.uio_oe, pad, dut.halt);
+		         cycle, dut.gen_cores[0].u_core.pc_e, dut.instr0, dut.gen_cores[0].u_core.u_reg_file.regs[5], dut.uio_out, dut.uio_oe, pad, dut.halt);
 		cycle = cycle + 1;
 	end
 
