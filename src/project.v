@@ -376,6 +376,29 @@ module tt_um_bruhmastir_flexpio (
 		.pin_owner (pin_owner)
 	);
 	// =========================================================================
+	// Nibble front end (one-core halt mode)
+	// =========================================================================
+	// With one core halted the other keeps its uio pins, so the host sends each loader byte as two
+	// nibbles on ui[3:0], high nibble first, one STROBE toggle each. Every second toggle hands the
+	// loader one byte and one strobe, so the byte protocol (address, then [15:8], [7:0]; readback)
+	// is unchanged. A change of HALT or LOAD restarts at the high nibble.
+	reg       nib_phase;   // 0 = next toggle is a high nibble, 1 = low nibble
+	reg [3:0] nib_hi;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			nib_phase <= 1'b0;
+			nib_hi    <= 4'h0;
+		end else if (halt_rise || load_rise || load_fall) begin
+			nib_phase <= 1'b0;
+		end else if (strobe_edge && halt && one_core_q) begin
+			if (!nib_phase) nib_hi <= ui_in_sync2[3:0];
+			nib_phase <= !nib_phase;
+		end
+	end
+	wire       ld_strobe_edge = one_core_q ? (strobe_edge && nib_phase) : strobe_edge;
+	wire [7:0] ld_data        = one_core_q ? {nib_hi, ui_in_sync2[3:0]} : uio_sync2;
+
+	// =========================================================================
 	// Program Loader
 	// =========================================================================
 	loader #(.ADDR_W(ADDR_W)) u_loader (
@@ -386,8 +409,8 @@ module tt_um_bruhmastir_flexpio (
 		.load          (load),
 		.load_rise     (load_rise),
 		.load_fall     (load_fall),
-		.strobe_edge   (strobe_edge),
-		.data_in       (uio_sync2),
+		.strobe_edge   (ld_strobe_edge),
+		.data_in       (ld_data),
 		.instr         (config_mode ? {8'h00, cfg_rdata} : instr_ld),   // readback: config or memory
 		.load_we       (load_we),
 		.load_waddr    (load_waddr),

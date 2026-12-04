@@ -41,6 +41,7 @@ class Host:
         self.dut = dut
         self.ui = 0
         self.dbg_core = 0
+        self.nibble = False   # one-core halt: loader bytes go as two nibbles on ui[3:0]
         self.uio = 0
         self.cyc = 0
         self.errors = 0
@@ -93,6 +94,7 @@ class Host:
         """HALT (ui[7]). When HALT rises the chip samples the halt mode (ui[6], shared with STROBE)
         and the core number (ui[2:0]): core=None halts every core, core=n halts only core n."""
         if v:
+            self.nibble = core is not None
             self._set_ui_bit(6, core is not None)
             if core is not None:
                 self.ui = (self.ui & ~0x07) | (core & 7)
@@ -126,7 +128,17 @@ class Host:
         self.dut.ui_in.value = self.ui
         await self.clks(SETTLE)
 
+    async def _nibble_strobe(self, n):
+        self.ui = (self.ui & ~0x0F) | (n & 0x0F)
+        self.dut.ui_in.value = self.ui
+        self._set_ui_bit(6, not (self.ui >> 6) & 1)
+        await self.clks(SETTLE)
+
     async def send_byte(self, b):
+        if self.nibble:   # one-core halt: high nibble, then low nibble on ui[3:0]; uio untouched
+            await self._nibble_strobe(b >> 4)
+            await self._nibble_strobe(b & 0x0F)
+            return
         self.set_uio(b)
         self._set_ui_bit(6, not (self.ui >> 6) & 1)
         await self.clks(SETTLE)
@@ -137,8 +149,9 @@ class Host:
 
     async def read_byte(self):
         b = self.uo()
-        self._set_ui_bit(6, not (self.ui >> 6) & 1)
-        await self.clks(SETTLE)
+        for _ in range(2 if self.nibble else 1):   # nibble mode: the byte advances every 2 strobes
+            self._set_ui_bit(6, not (self.ui >> 6) & 1)
+            await self.clks(SETTLE)
         return b
 
     async def read_word(self):
@@ -1535,4 +1548,59 @@ park:   JMP   park
     h.check("pin 4 owned by core 1: core 0's OUT_P ignored", int(h.pad_bit(4) == "0"), 1)
     await h.wait_for(lambda: h.pad_bit(4) == "1", 300, "core 0 drives pin 4 after the handover")
     h.check("after PINOWN from core 1: core 0 drives pin 4", int(h.pad_bit(4) == "1"), 1)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Nibble loader (step 6b part 7). Both cores run square waves; core 1 alone is halted and reloaded
+# through ui[3:0] (two nibbles per byte), read back, and restarted with a new period. Core 0 keeps
+# its exact square wave on pin 0 the whole time, uio_in is never touched by the host, and the
+# reload lands in core 1's half only (core 0's program reads back unchanged afterwards).
+# --------------------------------------------------------------------------------------------------
+ASM_CORE1_SQ_FAST = """
+        .org  0x80
+        LDI   R2, 0x10
+loop:   OUT_P R2, R2
+        DELAY 4
+        OUT_P R0, R2
+        DELAY 4
+        JMP   loop
+"""
+SQ1_FAST = {("1", 5), ("0", 7)}
+
+
+@cocotb.test()
+async def test_nibble_load(dut):
+    h = await start(dut)
+    await load_two_cores(h)
+    await h.clks(50)
+    h.set_uio(0xA5)                       # the host's uio level; nibble mode must not need it
+    rec = cocotb.start_soon(record(h, 6000))
+    await h.clks(20)
+
+    await h.set_halt(1, core=1)
+    # A host that gives up after ONE nibble: dropping LOAD must restart at the high nibble
+    await h.set_load(1)
+    await h._nibble_strobe(0x8)
+    await h.set_load(0)
+    prog = assemble(ASM_CORE1_SQ_FAST)[0x80:]
+    await h.load(prog, addr=0x80)         # nibbles; load() also reads back and checks every word
+    h.set_resume(0)
+    await h.set_halt(0)
+    pads = await rec
+
+    h.check("reload of core 1: core 0's square wave never glitched",
+            int(set(run_lengths(pads, 0)[:-1]) == SQ0), 1)
+    await h.clks(20)
+    p4 = run_lengths(await record(h, 200), 4)
+    h.check("core 1 restarted with the new program", int(len(p4) >= 6 and set(p4[:-1]) == SQ1_FAST), 1)
+    h.check("host's uio level unchanged (nibble mode never needs it)", h.uio, 0xA5)
+
+    # Core 0's program is untouched: read it back with an all-core halt (bytes on uio)
+    await h.set_halt(1)
+    await h.set_load(1)
+    await h.send_byte(0x00)
+    await h.set_load(0)
+    for i, w in enumerate(assemble(ASM_CORE0_SQ)):
+        h.check(f"core 0 program intact @{i:02x}", await h.read_word(), w, 16)
     h.summary()
