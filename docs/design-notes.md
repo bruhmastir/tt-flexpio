@@ -193,6 +193,9 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-02, Claude: drafted `docs/info.md` (TT datasheet: how it works, pinout, loading, example programs, external hardware), updated `README.md` (SPI, I2C, tests, hardening table), and drafted `docs/writeup-draft.md` for the user to rewrite.
   - 2026-12-02, Claude: wrote the v2 draft spec (dual core, shared SRAM, 2-stage pipeline, pin controller, mailbox instructions) from decisions made with the user; checked the IHP SRAM macros (sizes, ports, CMOS5L link).
   - 2026-12-02, user: timing fixes from the second hardening run's critical path (HALT → fetch mux → 128:1 read → decode → pin override → `uio_out`): registered `uio_out`/`uio_oe`, and a replica flop `halt_imem_q` (D = `ui_in_sync1[7] || !(started || halt_fall)`) that drives only the `imem_raddr` mux. Claude analysed the timing report, proposed both fixes and the simulation equality check, and showed the check fires on a one-cycle-late version.
+  - 2026-12-04, Claude: wrote step 4b in `imem.v` (registered write port plus forward), with the user's one-time approval to write this RTL and push it so GDS could run overnight. 17/17 cocotb tests and the Verilog benches pass; without the forward, `test_store_cost` fails.
+  - 2026-12-04, Claude: added the timing session's two SRAM notes to step 9 (drop the 4b write registers, move the bypass one cycle later).
+  - 2026-12-04, Claude: added build step 4b (registered memory write port) at the timing session's request, and showed in simulation (a scratch copy of the RTL) that registering the write breaks a `STORE` into the next word and that forwarding the pending write fixes it (17/17).
   - 2026-12-03, Claude: explained step 4 (`STORE` as a 2-cycle jump-type instruction to `pc_e + 1`, sharing the write port with the loader) and reviewed the user's implementation; found by test that removing the stall unit's `valid_e` gate brought back the "DELAY restarts after resume" bug (the user put it back). Claude updated `STORE` comments in `flexpio_isa.vh`/`instruction_decoder.v`, wrote `test_store`, `test_store_cost` and `test_store_halted` (they fail on broken copies: 1-cycle store, swapped bytes, address from the loader, no write, `exec_valid` without `!halt`), and updated README/info.md.
   - 2026-12-03, Claude: explained step 3 (256 words); the user set `ADDR_W = 8` and chose the full 8-bit PC view. Claude tidied the PC-view block's indentation and comments, re-derived the example timing comments for 2-cycle jumps (UART stop bits now `DELAY 518`), updated the debug tests for the new PC view, and wrote `test_full_memory` and `test_high_addresses` (they fail on `ADDR_W` 7, a 7-bit PC view and a 7-bit register jump target).
   - 2026-12-03, Claude: explained the 2-stage pipeline (fetch/execute, bubbles, stalls with a read enable, halt and resume), reviewed the user's `imem.v`/`program_counter.v` pipeline in three rounds, and found by simulation tracing five remaining bugs (taken `JMPA`/`JMPB` not counted as jumps, memory read disabled while halted in a stall, the loader word executing on the HALT-fall cycle, `DELAY` restarting after resume, resume during a bubble repeating the jump); the user wrote all fixes. Claude updated the test build (`imem.v` in `Makefile`, `run.sh`, `info.yaml`), raised the host settle time to 5 clocks for the registered read, moved the Verilog benches to `pc_e`, and wrote `test_jump_cost` and `test_halt_in_bubble` (both fail on broken copies: not-taken 1 cycle, no bubble, resume to `pc_e` in a bubble).
@@ -463,6 +466,11 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
    - Test: load and read back all 256 words.
 4. **`STORE`, single core.**
    - Test: a program writes a word and then jumps to it; `STORE` takes 2 cycles.
+4b. **Registered memory write port** (added 2026-12-04 after the GDS run on `07bc69f`).
+   - Why: setup slack at the slow corner fell from +6.47 to +3.47 ns. The critical path runs from the HALT flop through the loader/`STORE` select and the 8-to-256 write decode to the memory write enables, about 3 ns of it in fanout buffers. Steps 5-8 add more logic in front of the same decode.
+   - Change: in `imem.v`, register `we`, `waddr` and `wdata` (25 flops) and drive the memory's write port from the registers, so every write (loader and `STORE`) lands one cycle later. `STORE` stays 2 cycles. This also matches the SRAM macro, whose inputs are registered (step 9).
+   - Hazard: in the cycle after a `STORE`, the fetch can read the address being written while the memory still holds the old word. Simulation shows it: `test_store_cost` (a `STORE` into the next word) runs the old word. Fix: forward the pending write to the read (`instr <= (we_q && waddr_q == raddr) ? wdata_q : rdata`). This is the same read-during-write bypass the memory controller (step 8) needs anyway.
+   - Tests: the existing suite, `test_store_cost` in particular. Then a GDS run to check the slack is back near +6 ns.
 5. **Pin controller with owners** (still one core, every pin owned by core 0).
    - Test: the existing protocol tests pass unchanged.
 6. **Second core.**
@@ -483,6 +491,9 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
    - Tests: a `STORE` outside the range is dropped and sets the fault bit; read-during-write bypass; same-cycle double write with each priority setting and the collision bit.
 9. **Swap in the SRAM macro** (if Tiny Tapeout allows it), gate-level simulation with the PDK model, then GDS and timing.
    - If timing or area fails: fall back to `USE_SRAM = 0` with `ADDR_W` 7, or submit v1.
+   - Remove the step 4b write registers in the SRAM build: the macro captures `we`/`addr`/`din` on the clock edge itself, so keeping them would delay writes by 2 cycles.
+   - Move the bypass one cycle later: the SRAM's read data appears the cycle after the address, so register the match (`raddr == waddr && we`) and `wdata`, and select them at the macro output.
+   - Check the macro's read-during-write behaviour across its two ports (old data or undefined) in its datasheet.
 
 ## Stretch goals and scalability (2026-11-29)
 
