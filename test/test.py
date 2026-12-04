@@ -89,7 +89,12 @@ class Host:
         self._set_ui_bit(7, v)
         await self.clks(SETTLE)
 
-    async def set_load(self, v):
+    async def set_load(self, v, config=0):
+        """LOAD (ui[4]). When LOAD rises the chip latches CONFIG (ui[3]): 1 = config registers,
+        0 = program memory. ui[3] is also a debug-view bit, so set it explicitly before LOAD rises."""
+        if v:
+            self._set_ui_bit(3, config)
+            await self.clks(SETTLE)
         self._set_ui_bit(4, v)
         await self.clks(SETTLE)
 
@@ -131,6 +136,21 @@ class Host:
         if verify:
             for w in prog:
                 self.check(f"readback @{addr:02x}", await self.read_word(), w, 16)
+
+    async def write_config(self, reg, value):
+        """Halted: write config register `reg` (value = low byte), then read it back and check."""
+        await self.set_load(1, config=1)
+        await self.send_byte(reg)
+        await self.send_word(value & 0xFF)
+        await self.set_load(0)
+        self.check(f"config readback @{reg:02x}", await self.read_word(), value & 0xFF, 16)
+
+    async def read_config(self, reg):
+        """Halted: read config register `reg` (shown as {00, value})."""
+        await self.set_load(1, config=1)
+        await self.send_byte(reg)
+        await self.set_load(0)
+        return await self.read_word()
 
     async def run(self, view=V_PC, reg=0, resume=0):
         """Pick the debug view while still halted, then release HALT."""
@@ -1253,4 +1273,59 @@ async def test_start_halted(dut):
     first = next((v & 0x7F for v in pcs if v is not None), 0xFF)
     h.check("first PC after the first HALT pulse, RESUME = 1 (held, so <= 3)", int(first <= 3), 1)
     h.check("first instruction ran after the first HALT pulse", int(seen_high), 1)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Config registers (step 6b part 4), written with CONFIG = 1 through the loader protocol:
+# reset values, write and readback, unknown registers ignored, a program load in between still goes
+# to memory, host-set pin owners (pins given to core 1 ignore core 0's OUT), and the enabled mask
+# (a disabled core 0 does not run; enabling it again does).
+# --------------------------------------------------------------------------------------------------
+ASM_CONFIG = """
+        OUT_I 1, 0xFF
+loop:   JMP   loop
+"""
+
+
+@cocotb.test()
+async def test_config(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    h.check("reset: enabled mask", await h.read_config(0x00), 0x0001, 16)
+    h.check("reset: pin owners", await h.read_config(0x01), 0x0000, 16)
+    h.check("unknown register reads 0", await h.read_config(0x02), 0x0000, 16)
+
+    # A config write must not touch memory, and an unknown register changes nothing
+    await h.load(assemble(ASM_CONFIG))
+    await h.set_load(1, config=1)
+    await h.send_byte(0x03)              # unknown register
+    await h.send_word(0x00AA)
+    await h.set_load(0)
+    h.check("unknown register ignored: enabled", await h.read_config(0x00), 0x0001, 16)
+    h.check("unknown register ignored: owners", await h.read_config(0x01), 0x0000, 16)
+    await h.load(assemble(ASM_CONFIG))   # verifies the program is still intact
+
+    # Owners: pins 1 and 0 to core 1 (absent), so core 0's OUT_I 1, 0xFF drives only pins 7-2
+    await h.write_config(0x01, 0x03)
+    h.check("unknown register still reads 0", await h.read_config(0x02), 0x0000, 16)
+    await h.run()
+    await h.wait_for(lambda: h.pad_bit(7) == "1", 100, "pin 7 high")
+    h.check_pad("owners 0x03: core 0 drives only its pins", "111111zz")
+
+    # Enabled mask: chip reset (pins and config back to reset; memory keeps the program), disable
+    # core 0 and release HALT; it must not run, so its pins stay released
+    await h.reset()
+    await h.set_halt(1)
+    await h.write_config(0x00, 0x00)     # core 0 disabled
+    await h.run()
+    await h.clks(200)
+    h.check_pad("core 0 disabled: does not run", "zzzzzzzz")
+
+    # Enable it again: it runs
+    await h.set_halt(1)
+    await h.write_config(0x00, 0x01)
+    await h.run()
+    await h.wait_for(lambda: h.pad_bit(0) == "1", 100, "pin 0 high")
+    h.check_pad("core 0 enabled again: runs", "11111111")
     h.summary()

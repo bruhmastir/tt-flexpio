@@ -49,6 +49,11 @@ module pin_driver (
 	input  wire [7:0] alt_out1,
 	input  wire [7:0] alt_oe1,
 
+	// Host config write (register 0x01): sets every pin's owner. Only while all cores are halted,
+	// so it never meets a core's PINOWN; it still wins if it did.
+	input  wire       host_owner_we,  // one-cycle pulse: config write to register 0x01
+	input  wire [7:0] host_owner,     // new owner for every pin
+
 	// To the pads
 	output wire [7:0] pin_out,
 	output wire [7:0] pin_oe       // 1 = output, 0 = input / high-Z
@@ -87,9 +92,10 @@ module pin_driver (
 	// Both PINOWNs in one cycle both apply; on a pin both name, core 0 wins
 	wire [7:0] own0 = {8{set_owner0}} & Rmask0;   // pins core 0's PINOWN moves
 	wire [7:0] own1 = {8{set_owner1}} & Rmask1;   // pins core 1's PINOWN moves
-	wire [7:0] owner_next = (own0 & {8{Rowner0[0]}})
-	                      | (~own0 & own1 & {8{Rowner1[0]}})
-	                      | (~own0 & ~own1 & owner);
+	wire [7:0] owner_pinown = (own0 & {8{Rowner0[0]}})
+	                        | (~own0 & own1 & {8{Rowner1[0]}})
+	                        | (~own0 & ~own1 & owner);
+	wire [7:0] owner_next   = host_owner_we ? host_owner : owner_pinown;
 
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin

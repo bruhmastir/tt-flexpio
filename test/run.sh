@@ -14,5 +14,5 @@ iverilog -g2012 -I "$src" -I "$here/common" -o "tb_$name.vvp" "tb_$name.v" \
 	"$src/project.v" "$src/program_counter.v" "$src/instruction_memory.v" "$src/imem.v" \
 	"$src/instruction_decoder.v" "$src/register_file.v" "$src/alu.v" \
 	"$src/jump_unit.v" "$src/pin_driver.v" "$src/loader.v" "$src/stall_unit.v" \
-	"$src/serial_unit.v" "$src/pio_core.v"
+	"$src/serial_unit.v" "$src/pio_core.v" "$src/config_regs.v"
 vvp -n "tb_$name.vvp" | grep -v -E "Not enough words|No such file|Unable to open"
