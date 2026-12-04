@@ -3,6 +3,7 @@
 #   ./run.sh pins     -> test/pins/tb_pins.v
 #   ./run.sh stall    -> test/stall/tb_stall.v
 #   ./run.sh imem2p   -> test/imem2p/tb_imem2p.v (two-port memory alone)
+#   ./run.sh pindrv   -> test/pindrv/tb_pindrv.v (two-core pin driver alone)
 # Waveform: test/<name>/tb_<name>.vcd
 set -e
 name="${1:?usage: ./run.sh <test name, e.g. pins or stall>}"

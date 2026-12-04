@@ -162,7 +162,7 @@ Each test was also run against deliberately broken copies of the design to confi
 
 ```bash
 cd test
-./run.sh loader      # Icarus testbenches: pins, stall, loader, debug, serial, imem2p
+./run.sh loader      # Icarus testbenches: pins, stall, loader, debug, serial, imem2p, pindrv
 make                 # cocotb tests (RTL)
 make GATES=yes       # cocotb tests on the gate-level netlist (needs the netlist from the GDS run)
 ```
