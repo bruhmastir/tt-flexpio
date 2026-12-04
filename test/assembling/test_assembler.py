@@ -98,6 +98,7 @@ def test_other_encodings():
     assert assemble("JMPA R7, R1, EQZ") == [0xE720]       # 11100 111 001 000 00
     assert assemble("JMPA R7, R1, BIT0 5") == [0xE737]    # bit 5, cond 11
     assert assemble("JMPB R6, R1, R2, GE") == [0xEE2B]    # 11101 110 001 010 11
+    assert assemble("PINOWN R2, R3") == [0x304C]          # 00110 000 010 011 00
     assert assemble("STORE R1, R2, R4") == [0x6950]       # 01101 001 010 100 00
     assert assemble("NOP") == [0x0000]
     assert assemble("RET") == [0xC800]

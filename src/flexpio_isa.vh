@@ -12,6 +12,7 @@ localparam [4:0] OP_IN_P   = 5'b00001;
 localparam [4:0] OP_IN_S   = 5'b00011;
 localparam [4:0] OP_OUT_S  = 5'b00100;
 localparam [4:0] OP_OUT_P  = 5'b00101;
+localparam [4:0] OP_PINOWN = 5'b00110;   // PINOWN Rmask, Rowner: pins in Rmask get owner Rowner (core number)
 localparam [4:0] OP_OUT_I  = 5'b00111;
 
 // ---- Stalls (010XX) ----
@@ -41,7 +42,7 @@ localparam [4:0] OP_JMP    = 5'b11010;
 localparam [4:0] OP_JMPA   = 5'b11100;
 localparam [4:0] OP_JMPB   = 5'b11101;
 
-// Planned for v2 (docs/design-notes.md): 01110 SEND, 01111 RECV, 01010 MBOX, 00110 PINOWN
+// Planned for v2 (docs/design-notes.md): 01110 SEND, 01111 RECV, 01010 MBOX
 //
-// Unassigned: 00000 00010 00110 01010 01011 01110 01111 11011 11110 11111
+// Unassigned: 00000 00010 01010 01011 01110 01111 11011 11110 11111
 // They match no case below and therefore decode as NOPs.

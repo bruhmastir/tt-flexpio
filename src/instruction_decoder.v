@@ -30,6 +30,7 @@ module instruction_decoder (
 	output wire [1:0]  jump_cond,         // Condition bits [1:0]
 	output wire [2:0]  bit_index,         // JMPA bit-test index ([4:2])
 	output wire        store_en,		  // Write the value of 2 registers to Imem
+	output wire		   set_owner,		  // PINOWN instruction
 	
 	// Control outputs to Pin I/O / Wait / Delay Logic
 	output wire        is_wait,         // WAIT instruction
@@ -58,18 +59,18 @@ module instruction_decoder (
 	// all stay low for an unassigned opcode, which therefore acts as a NOP.
 	reg op_in_p, op_in_s, op_out_s, op_out_p, op_out_i;
 	reg op_wait, op_delay;
-	reg op_rate;
-	reg op_ldi, op_mov, op_store;
+	reg op_rate, op_store, op_pinown;
+	reg op_ldi, op_mov;
 	reg op_xor, op_not, op_add, op_sub, op_and, op_or;
 	reg op_call, op_ret, op_jmp, op_jmpa, op_jmpb;
 
 	always @(*) begin
 		{op_in_p, op_in_s, op_out_s, op_out_p, op_out_i,
 		 op_wait, op_delay,
-		 op_rate,
-		 op_ldi, op_mov, op_store,
+		 op_rate, op_store, op_pinown,
+		 op_ldi, op_mov,
 		 op_xor, op_not, op_add, op_sub, op_and, op_or,
-		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb} = 22'd0;
+		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb} = 23'd0;
 
 		case (opcode)
 			OP_IN_P:  op_in_p  = 1'b1;
@@ -80,9 +81,10 @@ module instruction_decoder (
 			OP_WAIT:  op_wait  = 1'b1;
 			OP_DELAY: op_delay = 1'b1;
 			OP_RATE:  op_rate  = 1'b1;
+			OP_STORE: op_store = 1'b1;
+			OP_PINOWN:op_pinown= 1'b1;
 			OP_LDI:   op_ldi   = 1'b1;
 			OP_MOV:   op_mov   = 1'b1;
-			OP_STORE: op_store = 1'b1;
 			OP_XOR:   op_xor   = 1'b1;
 			OP_NOT:   op_not   = 1'b1;
 			OP_ADD:   op_add   = 1'b1;
@@ -173,10 +175,7 @@ module instruction_decoder (
 	assign jmp_b         = op_jmpb;             // Opcode for JMPB
 	assign target_addr   = instr[7:0];          // JMP / CALL address (ignored unless jmp_en/call_en)
 	assign target_src    = op_jmpa | op_jmpb;   // JMPA/JMPB take their target from rd_data3
-	assign store_en		 = op_store;			// STORE
-	
-
-	// 
-
+	assign store_en		 = op_store;			// STORE instruction
+	assign set_owner	 = op_pinown;			// PINOWN instruction
 
 endmodule
