@@ -33,18 +33,20 @@ An assembler (`test/assembling/assembler.py`) turns assembly with labels into a 
 
 ### Pinout
 
+Two cores share the memory: core 0 starts at address 0, core 1 at 128. Each GPIO pin has an owner core.
+
 | Pin | While running (HALT = 0) | While halted (HALT = 1) |
 |---|---|---|
 | `ui[7]` | HALT = 0 | HALT = 1 |
-| `ui[6]` | ignored | STROBE: toggle once per byte |
-| `ui[5]` | RESUME, sampled when HALT falls: 0 = restart at address 0, 1 = continue | |
-| `ui[4]` | debug view select, bit 1 | LOAD: 1 = write, 0 = read back |
-| `ui[3]` | debug view select, bit 0 | unused |
-| `ui[2:0]` | register number for the register view | unused |
+| `ui[6]` | ignored; sampled as the **halt mode** when HALT rises (0 = all cores, 1 = one core) | STROBE: toggle once per byte (one-core mode: per nibble) |
+| `ui[5]` | debug view select, bit 1 | LOAD: 1 = write, 0 = read back |
+| `ui[4]` | debug view select, bit 0 | CONFIG (latched when LOAD rises): 1 = config registers |
+| `ui[3]` | debug core select; sampled as **RESUME** when HALT falls (0 = restart, 1 = continue) | one-core mode: nibble bit 3 |
+| `ui[2:0]` | register number for the register view; sampled as the **core number** when HALT rises | one-core mode: nibble bits 2:0 |
 | `uo[7:0]` | debug view | readback byte |
-| `uio[7:0]` | the program's 8 GPIO pins | loader data input |
+| `uio[7:0]` | the 8 GPIO pins | all-core mode: loader data input. A halted core's pins are released |
 
-Debug view, `ui[4:3]`:
+Debug view, `ui[5:4]`, for core `ui[3]`:
 
 | View | `uo[7:0]` shows |
 |---|---|
@@ -54,16 +56,20 @@ Debug view, `ui[4:3]`:
 | `11` | `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], 0, 0}` |
 
 The chip **starts halted after reset**, because the instruction memory powers up with random contents. It stays halted
-until HALT has been raised and lowered once, normally after loading a program.
+until HALT has been raised and lowered once, normally after loading a program. Only core 0 is enabled after reset.
 
 ## How to test
 
 ### Loading a program
 
-1. Set HALT (`ui[7]`) = 1, then LOAD (`ui[4]`) = 1. The chip releases all GPIO pins.
+1. Set `ui[6]` = 0 (halt every core), then HALT (`ui[7]`) = 1, then `ui[4]` = 0 and LOAD (`ui[5]`) = 1. The chip releases all GPIO pins.
 2. Put a byte on `uio[7:0]` and toggle STROBE (`ui[6]`) for each byte. Send the **start address** first, then each instruction as two bytes: `[15:8]`, then `[7:0]`.
 3. Optional check: set LOAD = 0. The read pointer returns to the start address. `uo[7:0]` shows one byte, and each STROBE toggle steps to the next. Compare them with what you sent.
-4. Set RESUME (`ui[5]`) = 0, then HALT = 0. The program starts at address 0.
+4. Set RESUME (`ui[3]`) = 0, then HALT = 0. The program starts at address 0.
+
+**Second core.** Load core 1's program at address 128 the same way. Then write the config registers: halted, `ui[4]` = 1 when LOAD rises, send the register number as the address byte and the value as the low byte of a word. Register `0x00` = enabled cores (`03` for both), `0x01` = pin owners (bit i = 1 gives pin i to core 1).
+
+**Reloading one core while the other runs.** Set `ui[6]` = 1 and the core number on `ui[2:0]`, then HALT = 1: only that core stops, and its pins are released. Send each byte as two nibbles on `ui[3:0]` (high nibble first, one STROBE toggle each); `uio` is not used. Readback steps one byte every two toggles.
 
 Allow about 5 clocks after each pin change: 3 for the synchronisers and edge detection, plus the registered memory read.
 
@@ -85,7 +91,7 @@ Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.
 1. Load `uart_echo.asm`.
 2. Connect a USB-serial adapter: its TX to `uio[1]`, its RX to `uio[0]`.
 3. Open a terminal at 115200 8N1. Each character you type comes straight back.
-4. Set the debug view to register 1 (`ui[4:3]` = `01`, `ui[2:0]` = `001`). `uo` then shows the last byte received.
+4. Set the debug view to register 1 (`ui[5:4]` = `01`, `ui[2:0]` = `001`, core `ui[3]` = 0). `uo` then shows the last byte received.
 
 ### Notes and limits
 
