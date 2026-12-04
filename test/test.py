@@ -1217,3 +1217,40 @@ async def test_pinown(dut):
     await h.wait_for(lambda: h.pad() == "00001111", 2500, "final OUT_P drives 3:0 = 1111")
     h.check_pad("PINOWN not executed while halted: core 0 still owns pins 0, 1", "00001111")
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# After reset, the cores stay halted until the host releases HALT once (the `started` flag), even
+# with HALT low: memory has no reset, so a core must never run what happens to be in it. Reset does
+# not clear memory, so a program loaded before a second reset is still there: it must not run until
+# a HALT pulse, then it must.
+# --------------------------------------------------------------------------------------------------
+ASM_START_HALTED = """
+        OUT_I 1, 0x01
+        OUT_I 0, 0x01
+loop:   JMP   loop
+"""
+
+
+@cocotb.test()
+async def test_start_halted(dut):
+    # The pads and uo_out are hidden while not started, so a core running too early would not show on
+    # them. Instead, leave with RESUME = 1 (continue from where the core is): if it was held, its PC
+    # is still near 0 and the first instruction pulses pin 0; if it had run, its PC is elsewhere.
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_START_HALTED))
+    await h.reset()  # HALT stays low from here
+    await h.clks(200)
+    h.check_pad("after reset, HALT low: pads released", "zzzzzzzz")
+    await h.set_halt(1)
+    await h.run(V_PC, resume=1)
+    pcs, seen_high = [], False
+    for _ in range(100):
+        await h.clks(1)
+        pcs.append(h.uo())
+        seen_high = seen_high or h.pad_bit(0) == "1"
+    first = next((v & 0x7F for v in pcs if v is not None), 0xFF)
+    h.check("first PC after the first HALT pulse, RESUME = 1 (held, so <= 3)", int(first <= 3), 1)
+    h.check("first instruction ran after the first HALT pulse", int(seen_high), 1)
+    h.summary()
