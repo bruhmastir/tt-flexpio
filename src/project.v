@@ -54,13 +54,13 @@ module tt_um_bruhmastir_flexpio (
 	wire strobe      =  ui_in_sync2[6];
 	wire strobe_edge =  ui_in_sync2[6] ^  ui_in_prev[6];
 
-	wire resume      =  ui_in_sync2[5];
+	wire resume      =  ui_in_sync2[3];   // RESUME: only read when HALT falls
 
-	wire load        =  ui_in_sync2[4];
-	wire load_rise   =  ui_in_sync2[4] & ~ui_in_prev[4];
-	wire load_fall   = ~ui_in_sync2[4] &  ui_in_prev[4];
+	wire load        =  ui_in_sync2[5];
+	wire load_rise   =  ui_in_sync2[5] & ~ui_in_prev[5];
+	wire load_fall   = ~ui_in_sync2[5] &  ui_in_prev[5];
 
-	wire [1:0] dbg_sel = ui_in_sync2[4:3];
+	wire [1:0] dbg_sel = ui_in_sync2[5:4];
 	wire [2:0] dbg_reg = ui_in_sync2[2:0];
 
 	// Which cores the current halt applies to. Loaded when HALT rises at the sync1 stage,
@@ -80,7 +80,7 @@ module tt_um_bruhmastir_flexpio (
 	end
 
 	// Configuration of the cores
-	// CONFIG = ui[3] (part 5 moves it to ui[4]), latched when LOAD rises and cleared when HALT rises:
+	// CONFIG = ui[4], latched when LOAD rises and cleared when HALT rises:
 	// the loader's word writes go to config registers instead of memory, and the readback that
 	// follows (LOAD falls) shows those registers. Latching keeps a debug-view bit left on the shared
 	// pin from turning a plain memory readback into a config readback.
@@ -88,7 +88,7 @@ module tt_um_bruhmastir_flexpio (
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n)         config_mode <= 1'b0;
 		else if (halt_rise) config_mode <= 1'b0;
-		else if (load_rise) config_mode <= ui_in_sync2[3];
+		else if (load_rise) config_mode <= ui_in_sync2[4];
 	end
 	wire cfg_we      = load_we &&  config_mode;   // to config_regs
 	wire mem_load_we = load_we && !config_mode;   // to the memory port mux

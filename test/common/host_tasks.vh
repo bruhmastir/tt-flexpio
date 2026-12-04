@@ -1,8 +1,10 @@
 // Shared host-side helpers for the pin-level testbenches.
 // `include this INSIDE the testbench module, after declaring: clk, ui_in, uio_in, uo_out, pad.
 //
-// Pins: ui_in[7] HALT, ui_in[6] STROBE (toggle per byte), ui_in[5] RESUME, ui_in[4] LOAD (while halted),
-//       ui_in[4:3] debug view and ui_in[2:0] register number (while running).
+// Pins (v2): ui_in[7] HALT; ui_in[6] STROBE while halted (toggle per byte), halt mode when HALT rises;
+//       ui_in[5] LOAD and ui_in[4] CONFIG while halted, debug view [5:4] while running;
+//       ui_in[3] RESUME (read when HALT falls), debug core select while running;
+//       ui_in[2:0] register number while running, core number when HALT rises (one-core mode).
 
 // Inputs pass through 2 sync flops + 1 edge-detect flop, so give every change 4 clocks to land
 localparam integer SETTLE = 5;
@@ -16,14 +18,14 @@ task wait_clks(input integer n);
 endtask
 
 task set_halt(input v);   begin ui_in[7] = v; wait_clks(SETTLE); end endtask
-// LOAD rising latches CONFIG (ui_in[3]); it is also a debug-view bit, so clear it first (program memory)
-task set_load(input v);   begin if (v) begin ui_in[3] = 0; wait_clks(SETTLE); end ui_in[4] = v; wait_clks(SETTLE); end endtask
-task set_resume(input v); begin ui_in[5] = v; end endtask   // only sampled when HALT falls
+// LOAD rising latches CONFIG (ui_in[4]); it is also a debug-view bit, so clear it first (program memory)
+task set_load(input v);   begin if (v) begin ui_in[4] = 0; wait_clks(SETTLE); end ui_in[5] = v; wait_clks(SETTLE); end endtask
+task set_resume(input v); begin ui_in[3] = v; end endtask   // only sampled when HALT falls
 
-// Debug view while running: ui_in[4:3] = view, ui_in[2:0] = register number
+// Debug view while running: ui_in[5:4] = view, ui_in[2:0] = register number
 task set_view(input [1:0] view, input [2:0] r);
 	begin
-		ui_in[4:3] = view;
+		ui_in[5:4] = view;
 		ui_in[2:0] = r;
 		wait_clks(SETTLE);
 	end

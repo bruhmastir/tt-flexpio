@@ -6,8 +6,10 @@
 #
 # Ported from the Verilog testbenches in test/<name>/tb_<name>.v (loader, debug, serial).
 #
-# Pins: ui_in[7] HALT, ui_in[6] STROBE (toggle per byte), ui_in[5] RESUME, ui_in[4] LOAD (while halted)
-#       ui_in[4:3] debug view and ui_in[2:0] register number (while running)
+# Pins (v2): ui_in[7] HALT; ui_in[6] STROBE while halted (toggle per byte), halt mode when HALT rises;
+#       ui_in[5] LOAD and ui_in[4] CONFIG while halted, debug view [5:4] while running;
+#       ui_in[3] RESUME (read when HALT falls), debug core select while running;
+#       ui_in[2:0] register number while running, core number when HALT rises (one-core mode)
 #       uo_out: debug view while running, readback byte while halted
 
 import os
@@ -90,19 +92,19 @@ class Host:
         await self.clks(SETTLE)
 
     async def set_load(self, v, config=0):
-        """LOAD (ui[4]). When LOAD rises the chip latches CONFIG (ui[3]): 1 = config registers,
-        0 = program memory. ui[3] is also a debug-view bit, so set it explicitly before LOAD rises."""
+        """LOAD (ui[5]). When LOAD rises the chip latches CONFIG (ui[4]): 1 = config registers,
+        0 = program memory. ui[4] is also a debug-view bit, so set it explicitly before LOAD rises."""
         if v:
-            self._set_ui_bit(3, config)
+            self._set_ui_bit(4, config)
             await self.clks(SETTLE)
-        self._set_ui_bit(4, v)
+        self._set_ui_bit(5, v)
         await self.clks(SETTLE)
 
     def set_resume(self, v):
-        self._set_ui_bit(5, v)  # only sampled when HALT falls
+        self._set_ui_bit(3, v)  # RESUME = ui[3], only sampled when HALT falls
 
     async def set_view(self, view, reg=0):
-        self.ui = (self.ui & ~0x1F) | ((view & 3) << 3) | (reg & 7)
+        self.ui = (self.ui & ~0x37) | ((view & 3) << 4) | (reg & 7)   # ui[5:4] view, ui[2:0] reg
         self.dut.ui_in.value = self.ui
         await self.clks(SETTLE)
 

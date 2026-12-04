@@ -2,7 +2,7 @@
 `default_nettype none
 
 // Debug-view test: load a program through the pins, run it, and check registers, PC, stack depth,
-// stall flags and input pins through uo_out only (ui_in[4:3] = view, ui_in[2:0] = register).
+// stall flags and input pins through uo_out only (ui_in[5:4] = view, ui_in[2:0] = register).
 // Uses no internal signal names, so it also works in gate-level simulation.
 //
 //   view 00: {stalled, PC[6:0]}   01: register R[ui_in[2:0]]   10: uio pins as the core sees them
@@ -120,7 +120,7 @@ module tb_debug;
 		check8("pin view A5", uo_out, 8'hA5);
 
 		$display("--- halting switches uo_out back to readback");
-		// ui_in[4] (LOAD) is already 1 from the pin view, so halting goes straight into load mode:
+		// ui_in[5] (LOAD) is already 1 from the pin view, so halting goes straight into load mode:
 		// send address 12 and uo_out must show the high byte of mem[12] (4B), not the debug view.
 		set_halt(1);
 		send_byte(8'd12);
