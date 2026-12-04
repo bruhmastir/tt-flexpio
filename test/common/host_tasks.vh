@@ -16,7 +16,8 @@ task wait_clks(input integer n);
 endtask
 
 task set_halt(input v);   begin ui_in[7] = v; wait_clks(SETTLE); end endtask
-task set_load(input v);   begin ui_in[4] = v; wait_clks(SETTLE); end endtask
+// LOAD rising latches CONFIG (ui_in[3]); it is also a debug-view bit, so clear it first (program memory)
+task set_load(input v);   begin if (v) begin ui_in[3] = 0; wait_clks(SETTLE); end ui_in[4] = v; wait_clks(SETTLE); end endtask
 task set_resume(input v); begin ui_in[5] = v; end endtask   // only sampled when HALT falls
 
 // Debug view while running: ui_in[4:3] = view, ui_in[2:0] = register number

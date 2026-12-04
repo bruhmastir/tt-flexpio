@@ -79,6 +79,25 @@ module tt_um_bruhmastir_flexpio (
 		else        sel_q <= sel_d;
 	end
 
+	// Configuration of the cores
+	// CONFIG = ui[3] (part 5 moves it to ui[4]), latched when LOAD rises and cleared when HALT rises:
+	// the loader's word writes go to config registers instead of memory, and the readback that
+	// follows (LOAD falls) shows those registers. Latching keeps a debug-view bit left on the shared
+	// pin from turning a plain memory readback into a config readback.
+	reg config_mode;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n)         config_mode <= 1'b0;
+		else if (halt_rise) config_mode <= 1'b0;
+		else if (load_rise) config_mode <= ui_in_sync2[3];
+	end
+	wire cfg_we      = load_we &&  config_mode;   // to config_regs
+	wire mem_load_we = load_we && !config_mode;   // to the memory port mux
+
+	wire [NUM_CORES-1:0] enabled;
+	wire [7:0]           cfg_owners;
+	wire                 cfg_owner_we;
+	wire [7:0]           cfg_rdata;
+
 	// Startup HALT gating
 	reg started;
 	always @(posedge clk or negedge rst_n) begin
@@ -91,13 +110,16 @@ module tt_um_bruhmastir_flexpio (
 
 	wire halt = halt_pin || !started;
 
-	// Dedicated HALT replica flop for imem_raddr mux (reduces fanout/buffer chain)
-	wire [NUM_CORES-1:0] halt_c      = ({NUM_CORES{halt_pin}} & sel_q) | {NUM_CORES{!started}};
-	wire [NUM_CORES-1:0] halt_fall_c =  {NUM_CORES{halt_fall}} & sel_q;
+	// Per-core halt: selected by this halt, not started yet, or disabled in the config
+	wire [NUM_CORES-1:0] halt_c      = ({NUM_CORES{halt_pin}} & sel_q) | {NUM_CORES{!started}} | ~enabled;
+	wire [NUM_CORES-1:0] halt_fall_c =  {NUM_CORES{halt_fall}} & sel_q & enabled;
 
 	// One cycle early (sync1 lookahead), registered, per core: the memory read-address mux
 	wire [NUM_CORES-1:0] halt_next_c = ({NUM_CORES{ui_in_sync1[7]}} & sel_d)
-	                                 | {NUM_CORES{!started && !halt_fall}};
+	                                 | {NUM_CORES{!started && !halt_fall}}
+	                                 | ~enabled;
+
+	// Dedicated HALT replica flop for imem_raddr mux (reduces fanout/buffer chain)
 	(* keep = "true" *) reg [NUM_CORES-1:0] halt_imem_q;
 
 	always @(posedge clk or negedge rst_n) begin
@@ -164,7 +186,8 @@ module tt_um_bruhmastir_flexpio (
 	generate
 		for (i = 0; i < NUM_CORES; i = i + 1) begin : gen_cores
 			// Core 0 starts at 0; Core 1 starts halfway through IMEM (e.g., 128 for ADDR_W=8)
-			localparam [ADDR_W-1:0] CORE_START = (i == 0) ? {ADDR_W{1'b0}} : ({{(ADDR_W-1){1'b0}}, 1'b1} << (ADDR_W - 1));
+			localparam [ADDR_W-1:0] CORE_START = (i == 0) ? {ADDR_W{1'b0}}
+			                                           : ({{(ADDR_W-1){1'b0}}, 1'b1} << (ADDR_W - 1));
 
 			pio_core #(
 				.ADDR_W     (ADDR_W),
@@ -210,7 +233,7 @@ module tt_um_bruhmastir_flexpio (
 	// Port 0: the loader when halted, otherwise core 0
 	assign imem_raddr0 = halt_imem_q[0]   ? load_raddr : core_pc_f[0];
 	assign imem_ren0   = halt_c[0]        ? 1'b1       : core_imem_ren[0];
-	assign imem_we0    = halt_c[0]        ? load_we    : core_imem_we[0];
+	assign imem_we0    = halt_c[0]        ? mem_load_we : core_imem_we[0];
 	assign imem_waddr0 = halt_c[0]        ? load_waddr : core_imem_waddr[0];
 	assign imem_wdata0 = halt_c[0]        ? load_wdata : core_imem_wdata[0];
 
@@ -297,6 +320,8 @@ module tt_um_bruhmastir_flexpio (
 		.alt_sel1  (drv_alt_sel1),
 		.alt_out1  (drv_alt_out1),
 		.alt_oe1   (drv_alt_oe1),
+		.host_owner_we (cfg_owner_we),
+		.host_owner    (cfg_owners),
 		.pin_out   (pin_out),
 		.pin_oe    (pin_oe)
 	);
@@ -313,12 +338,26 @@ module tt_um_bruhmastir_flexpio (
 		.load_fall     (load_fall),
 		.strobe_edge   (strobe_edge),
 		.data_in       (uio_sync2),
-		.instr         (instr0),
+		.instr         (config_mode ? {8'h00, cfg_rdata} : instr0),   // readback: config or memory
 		.load_we       (load_we),
 		.load_waddr    (load_waddr),
 		.load_wdata    (load_wdata),
 		.load_raddr    (load_raddr),
 		.readback_byte (readback_byte)
+	);
+	// =========================================================================
+	// Configuration Registers
+	// =========================================================================
+	config_regs #(.NUM_CORES(NUM_CORES)) u_config (
+		.clk      (clk),
+		.rst_n    (rst_n),
+		.we       (cfg_we),
+		.addr     (load_waddr),         // register number (ADDR_W = 8)
+		.wdata    (load_wdata[7:0]),    // value = low byte of the word
+		.enabled  (enabled),
+		.owners   (cfg_owners),
+		.owner_we (cfg_owner_we),
+		.rdata    (cfg_rdata)
 	);
 	// =========================================================================
 	// Debug View Mux (Currently observing Core 0)

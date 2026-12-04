@@ -18,6 +18,7 @@ module tb_pindrv;
 	always #5 clk = ~clk;
 
 	pin_driver dut (
+		.host_owner_we(1'b0), .host_owner(8'h00),
 		.clk(clk), .rst_n(rst_n),
 		.set_owner0(so0), .Rmask0(rm0), .Rowner0(ro0),
 		.set_owner1(so1), .Rmask1(rm1), .Rowner1(ro1),
