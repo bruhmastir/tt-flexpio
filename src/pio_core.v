@@ -1,0 +1,287 @@
+`default_nettype none
+
+module pio_core #(
+	parameter ADDR_W     = 8,
+	parameter START_ADDR = 0
+) (
+	input  wire              clk,
+	input  wire              rst_n,
+	input  wire              halt,
+	input  wire              halt_fall,
+	input  wire              resume,
+	input  wire [15:0]       instr,
+	input  wire [7:0]        uio_pins,
+	input  wire [7:0]        ui_in_pins,
+
+	// Fetching
+	output wire [ADDR_W-1:0] pc_f,
+	output wire              imem_ren,
+
+	// Storing
+	output wire              imem_we,
+	output wire [ADDR_W-1:0] imem_waddr,
+	output wire [15:0]       imem_wdata,
+
+	// Pin requests
+	output wire              pin_update,
+	output wire [7:0]        pin_mask,
+	output wire [7:0]        pin_value,
+	output wire [1:0]        pin_mode,
+	output wire [7:0]        alt_oe,
+	output wire [7:0]        alt_sel,
+	output wire [7:0]        alt_out,
+	output wire              set_owner,
+	output wire [7:0]        owner_mask,
+	output wire [7:0]        owner_vals,
+
+	// Debug view
+	output wire [ADDR_W-1:0] pc_e,
+	input  wire [2:0]        dbg_reg,
+	output wire [7:0]        dbg_reg_data,
+	output wire              delay_stall,
+	output wire              wait_stall,
+	output wire              busy,
+	output wire [2:0]        stack_depth
+);
+
+	// =========================================================================
+	// Decoder Outputs
+	// =========================================================================
+	// Register file control
+	wire        wr_en;           // Write enable for destination register
+	wire [2:0]  wr_addr;         // Write register address
+	wire [2:0]  rd_addr1;        // Read register 1 address ([7:5])
+	wire [2:0]  rd_addr2;        // Read register 2 address ([4:2])
+	wire [2:0]  rd_addr3;        // Read register 3 address ([10:8])
+	wire [1:0]  wr_data_src_sel; // Write data source selector
+	wire [7:0]  immediate;       // Immediate field [7:0]
+
+	// ALU & datapath
+	wire [2:0]  alu_op;          // ALU operation select
+
+	// Program counter & control flow
+	wire        jmp_en;          // Unconditional jump (JMP)
+	wire        call_en;         // CALL: push return address, then jump
+	wire        con_jmp_en;      // Conditional jump (JMPA or JMPB)
+	wire        ret_en;          // Return from call
+	wire [7:0]  target_addr;     // JMP / CALL target address ([7:0])
+	wire        target_src;      // 0 = target_addr from instruction, 1 = rd_data3
+	wire        jmp_a;           // JMPA: single-register test
+	wire        jmp_b;           // JMPB: two-register compare
+	wire [1:0]  jump_cond;       // Condition bits [1:0]
+	wire [2:0]  bit_index;       // JMPA bit-test index ([4:2])
+
+	// Pin I/O, Wait, Delay, Store & Ownership
+	wire        is_wait;         // WAIT instruction
+	wire        is_delay;        // DELAY instruction
+	wire [10:0] delay_count;     // DELAY cycle count ([10:0], up to 2047)
+	wire        is_rate;         // RATE: load serial bit period from {rd_data1, rd_data2}
+	wire        is_out;          // Any OUT instruction (OUT_I, OUT_S, OUT_P)
+	wire        is_out_i;        // OUT_I: value from out_val, mask from immediate
+	wire        is_out_s;        // OUT_S: serial output
+	wire [1:0]  out_mode;        // OUT_P / OUT_I mode for unselected pins ([10:9])
+	wire        out_val;         // OUT_I: value driven on selected pins ([8])
+	wire        is_in;           // Any IN instruction (IN_P, IN_S)
+	wire        is_in_s;         // IN_S: serial input
+	wire [2:0]  target_pin;      // IN_S / OUT_S target pin ([7:5])
+	wire [2:0]  bit_count;       // IN_S / OUT_S bit count ([4:2])
+	wire        valid_e;         // 0 = bubble, 1 = normal
+	wire        store_we;        // Enable write for store instructions
+
+	// =========================================================================
+	// Internal Datapath & Status Wires
+	// =========================================================================
+	wire [7:0]  rd_data1;
+	wire [7:0]  rd_data2;
+	wire [7:0]  rd_data3;
+	wire [7:0]  alu_result;
+	wire        cond_take;
+	wire        stall;
+	wire        serial_stall;
+	wire [7:0]  rx_data;
+	wire [1:0]  serial_flags;
+
+	// =========================================================================
+	// Execution Gating & Datapath Muxes
+	// =========================================================================
+	// Bubble: decoder sees 16'h0000 (NOP) so nothing has a side effect
+	wire        exec_valid = valid_e && !halt_fall && !halt;
+	wire [15:0] instr_exec = exec_valid ? instr : 16'h0000;
+
+	wire        pc_restart = halt_fall && !resume;
+	wire        pc_resume  = halt_fall && resume;
+
+	wire [15:0] rate_val   = {rd_data1, rd_data2};
+	wire [7:0]  tx_data    = rd_data3;
+	wire [7:0]  in_data    = is_in_s ? rx_data : (uio_pins & rd_data1);
+
+	reg [7:0] wr_data;
+	always @(*) begin
+		case (wr_data_src_sel)
+			2'b00:   wr_data = immediate;
+			2'b01:   wr_data = in_data;      // IN_P: masked pins
+			2'b10:   wr_data = rd_data1;     // MOV: origin reg [7:5]
+			default: wr_data = alu_result;   // 2'b11: ALU
+		endcase
+	end
+
+	wire [ADDR_W-1:0] jmp_addr   = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
+	wire              waiting    = stall || serial_stall || halt;
+	wire              wr_en_exec = wr_en && !halt && !serial_stall;
+
+	// IMEM Fetch & Store Outputs
+	assign imem_ren = halt || !(stall || serial_stall);
+	assign imem_we    = store_we && !halt;
+	assign imem_waddr = rd_data3[ADDR_W-1:0]; // Verify address register for STORE
+	assign imem_wdata = {rd_data1, rd_data2}; // Verify data registers for STORE
+
+	// Pin & Ownership Request Outputs
+	assign pin_update = is_out && !is_out_s && !halt;
+	assign pin_mask   = is_out_i ? immediate    : rd_data2;
+	assign pin_value  = is_out_i ? {8{out_val}} : rd_data1;
+	assign pin_mode   = out_mode;
+
+	assign owner_mask = rd_data1;
+	assign owner_vals = rd_data2;
+
+	// =========================================================================
+	// Module Instantiations
+	// =========================================================================
+	instruction_decoder u_i_dec (
+		.instr           (instr_exec),
+		.wr_en           (wr_en),
+		.wr_addr         (wr_addr),
+		.rd_addr1        (rd_addr1),
+		.rd_addr2        (rd_addr2),
+		.rd_addr3        (rd_addr3),
+		.wr_data_src_sel (wr_data_src_sel),
+		.immediate       (immediate),
+		.alu_op          (alu_op),
+		.jmp_en          (jmp_en),
+		.call_en         (call_en),
+		.con_jmp_en      (con_jmp_en),
+		.ret_en          (ret_en),
+		.target_addr     (target_addr),
+		.target_src      (target_src),
+		.jmp_a           (jmp_a),
+		.jmp_b           (jmp_b),
+		.jump_cond       (jump_cond),
+		.bit_index       (bit_index),
+		.is_wait         (is_wait),
+		.is_delay        (is_delay),
+		.delay_count     (delay_count),
+		.is_rate         (is_rate),
+		.is_out          (is_out),
+		.is_out_i        (is_out_i),
+		.is_out_s        (is_out_s),
+		.out_mode        (out_mode),
+		.out_val         (out_val),
+		.is_in           (is_in),
+		.is_in_s         (is_in_s),
+		.target_pin      (target_pin),
+		.bit_count       (bit_count),
+		.serial_flags    (serial_flags),
+		.store_en        (store_we),
+		.set_owner       (set_owner)
+	);
+
+	alu u_alu (
+		.alu_op (alu_op),
+		.a      (rd_data1),
+		.b      (rd_data2),
+		.result (alu_result)
+	);
+
+	register_file u_reg_file (
+		.clk         (clk),
+		.rst_n       (rst_n),
+		.wr_en       (wr_en_exec),
+		.wr_addr     (wr_addr),
+		.wr_data     (wr_data),
+		.rd_addr1    (rd_addr1),
+		.rd_addr2    (rd_addr2),
+		.rd_addr3    (rd_addr3),
+		.rd_data1    (rd_data1),
+		.rd_data2    (rd_data2),
+		.rd_data3    (rd_data3),
+		.rd_addr_dbg (dbg_reg),
+		.rd_data_dbg (dbg_reg_data)
+	);
+
+	jump_unit u_jump_unit (
+		.jmp_a     (jmp_a),
+		.jmp_b     (jmp_b),
+		.cond      (jump_cond),
+		.bit_index (bit_index),
+		.a         (rd_data1),
+		.b         (rd_data2),
+		.take      (cond_take)
+	);
+
+	program_counter #(
+		.ADDR_W     (ADDR_W),
+		.START_ADDR (START_ADDR)
+	) u_pc (
+		.clk         (clk),
+		.rst_n       (rst_n),
+		.waiting     (waiting),
+		.jmp_a       (jmp_a),
+		.jmp_b       (jmp_b),
+		.jmp_en      (jmp_en),
+		.call_en     (call_en),
+		.ret_en      (ret_en),
+		.cond_take   (cond_take),
+		.jmp_addr    (jmp_addr),
+		.pc_e        (pc_e),
+		.pc_f        (pc_f),
+		.stack_depth (stack_depth),
+		.clk_counter (), // Unused
+		.restart     (pc_restart),
+		.resume      (pc_resume),
+		.valid_e     (valid_e),
+		.is_store    (store_we)
+	);
+
+	stall_unit u_stall (
+		.clk         (clk),
+		.rst_n       (rst_n),
+		.halt        (halt),
+		.is_delay    (is_delay),
+		.is_wait     (is_wait),
+		.delay_count (delay_count),
+		.pins        (uio_pins),
+		.pattern     (rd_data1),
+		.mask        (rd_data2),
+		.restart     (pc_restart),
+		.stall       (stall),
+		.delay_stall (delay_stall),
+		.wait_stall  (wait_stall),
+		.valid_e     (exec_valid)
+	);
+
+	serial_unit u_serial_unit (
+		.clk        (clk),
+		.rst_n      (rst_n),
+		.restart    (pc_restart),
+		.halt       (halt),
+		.is_rate    (is_rate),
+		.rate_val   (rate_val),
+		.is_out_s   (is_out_s),
+		.is_in_s    (is_in_s),
+		.target_pin (target_pin),
+		.bit_count  (bit_count),
+		.flags      (serial_flags),
+		.tx_data    (tx_data),
+		.pins       (uio_pins),
+		.stall      (serial_stall),
+		.busy       (busy),
+		.rx_data    (rx_data),
+		.alt_sel    (alt_sel),
+		.alt_out    (alt_out),
+		.alt_oe     (alt_oe)
+	);
+
+	// Silence unused signal lint warnings
+	wire _unused = &{ui_in_pins, con_jmp_en, is_in, 1'b0};
+
+endmodule

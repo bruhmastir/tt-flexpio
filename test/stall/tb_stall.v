@@ -23,7 +23,7 @@ module tb_stall;
 	integer cycle = 0;
 	always @(posedge clk) begin
 		$display("cycle %0d  pc=%0d  instr=%h  delay_stall=%b  delay_cnt=%0d  active=%b  halt=%b",
-		         cycle, dut.pc_e, dut.instr, dut.u_stall.delay_stall, dut.u_stall.delay_cnt, dut.u_stall.delay_active, dut.halt);
+		         cycle, dut.gen_cores[0].u_core.pc_e, dut.instr, dut.gen_cores[0].u_core.u_stall.delay_stall, dut.gen_cores[0].u_core.u_stall.delay_cnt, dut.gen_cores[0].u_core.u_stall.delay_active, dut.halt);
 		cycle = cycle + 1;
 	end
 
@@ -40,7 +40,7 @@ module tb_stall;
 		repeat (4) @(posedge clk);
 		#1 ui_in[7] = 1'b0;
 
-		wait (dut.is_delay && dut.u_stall.delay_active);              // the DELAY 3 has arrived
+		wait (dut.gen_cores[0].u_core.is_delay && dut.gen_cores[0].u_core.u_stall.delay_active);              // the DELAY 3 has arrived
 		repeat (2) @(posedge clk);       // let it count down a bit
 		#1 ui_in[5] = 1;                 // RESUME = 1: continue (not restart) after the halt
 		   ui_in[7] = 1;                 // HALT

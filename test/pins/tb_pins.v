@@ -32,7 +32,7 @@ module tb_pins;
 	integer cycle = 0;
 	always @(posedge clk) begin
 		$display("cycle %0d  pc=%0d  instr=%h  r5=%h  uio_out=%b uio_oe=%b  pad=%b  halt=%b",
-		         cycle, dut.pc_e, dut.instr, dut.u_reg_file.regs[5], dut.uio_out, dut.uio_oe, pad, dut.halt);
+		         cycle, dut.gen_cores[0].u_core.pc_e, dut.instr, dut.gen_cores[0].u_core.u_reg_file.regs[5], dut.uio_out, dut.uio_oe, pad, dut.halt);
 		cycle = cycle + 1;
 	end
 
@@ -55,12 +55,12 @@ module tb_pins;
 		#1 ui_in[7] = 1'b0;
 
 		// Lap 1: let ADD R5, R1, R2 run normally, record R5
-		wait (dut.pc_e == 4);
+		wait (dut.gen_cores[0].u_core.pc_e == 4);
 		@(posedge clk);
-		#1 r5_no_halt = dut.u_reg_file.regs[5];
+		#1 r5_no_halt = dut.gen_cores[0].u_core.u_reg_file.regs[5];
 
 		// Lap 2: halt while the ADD is on the decoder, then release
-		wait (dut.pc_e == 4);
+		wait (dut.gen_cores[0].u_core.pc_e == 4);
 		#1 ui_in[7] = 1'b1;
 		repeat (3) @(posedge clk);
 		#1 ui_in[7] = 1'b0;
@@ -68,7 +68,7 @@ module tb_pins;
 		#1;
 
 		check("R5 after lap 1 (no halt)", r5_no_halt, 8'h0F);
-		check("R5 after lap 2 (halted 3 cycles)", dut.u_reg_file.regs[5], r5_no_halt + 8'h0F);
+		check("R5 after lap 2 (halted 3 cycles)", dut.gen_cores[0].u_core.u_reg_file.regs[5], r5_no_halt + 8'h0F);
 
 		if (errors == 0) $display("ALL PASS");
 		else             $display("%0d CHECK(S) FAILED", errors);
