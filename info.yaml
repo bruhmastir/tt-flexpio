@@ -36,14 +36,14 @@ project:
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: "REG_SEL0: register number bit 0 (debug view 01)"
-  ui[1]: "REG_SEL1: register number bit 1"
-  ui[2]: "REG_SEL2: register number bit 2"
-  ui[3]: "VIEW0: debug view select bit 0"
-  ui[4]: "VIEW1 while running / LOAD while halted (1 = write, 0 = readback)"
-  ui[5]: "RESUME: 1 = continue, 0 = restart at 0 when HALT falls"
-  ui[6]: "STROBE: host toggles once per loader byte"
-  ui[7]: "HALT: 1 = halt the core and enable the loader"
+  ui[0]: "REG0 / CORE0 / NIB0: register number bit 0; core number when HALT rises; nibble bit 0"
+  ui[1]: "REG1 / NIB1: register number bit 1; nibble bit 1 (one-core load)"
+  ui[2]: "REG2 / NIB2: register number bit 2; nibble bit 2 (one-core load)"
+  ui[3]: "RESUME / DBGCORE / NIB3: 1 = continue when HALT falls; debug core while running; nibble bit 3"
+  ui[4]: "VIEW0 while running / CONFIG while halted (latched when LOAD rises)"
+  ui[5]: "VIEW1 while running / LOAD while halted (1 = write, 0 = readback)"
+  ui[6]: "STROBE: toggle once per loader byte (nibble) / halt mode when HALT rises (0 = all, 1 = one core)"
+  ui[7]: "HALT: 1 = halt (all cores, or the one selected) and enable the loader"
 
   # Outputs
   uo[0]: "DEBUG0: debug view (running) / readback byte bit 0 (halted)"

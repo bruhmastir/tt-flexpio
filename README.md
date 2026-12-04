@@ -51,27 +51,35 @@ Every instruction takes one clock unless it stalls (`DELAY`, `WAIT`, serial tran
 
 ## Pinout
 
-| Pin | While running | While halted |
-|---|---|---|
-| `ui_in[7]` | HALT = 0 | HALT = 1 |
-| `ui_in[6]` | ignored | STROBE: toggle once per byte |
-| `ui_in[5]` | RESUME: sampled when HALT falls (0 = start at address 0, 1 = continue) | |
-| `ui_in[4]` | debug view select, bit 1 | LOAD: 1 = write, 0 = read back |
-| `ui_in[3]` | debug view select, bit 0 | unused |
-| `ui_in[2:0]` | register number for the register view | unused |
-| `uio[7:0]` | the core's 8 GPIO pins | inputs: address byte, then program bytes |
-| `uo_out[7:0]` | debug view | readback, one byte per strobe |
+Two cores share the 256-word memory: core 0 starts at address 0, core 1 at 128. Each pin has an owner core; a core's `OUT`s and serial unit only change the pins it owns.
 
-The core starts halted after reset, because the instruction memory powers up with random contents. It stays halted until the HALT pin has been raised and released once, normally after loading a program.
+| Pin | While running | When HALT rises | While halted | When HALT falls |
+|---|---|---|---|---|
+| `ui_in[7]` | HALT = 0 | | HALT = 1 | |
+| `ui_in[6]` | ignored | **halt mode**: 0 = all cores, 1 = one core | STROBE: toggle once per byte (one-core: per nibble) | |
+| `ui_in[5]` | debug view select, bit 1 | | LOAD: 1 = write, 0 = read back | |
+| `ui_in[4]` | debug view select, bit 0 | | CONFIG (latched when LOAD rises): 1 = config registers | |
+| `ui_in[3]` | debug core select | | one-core mode: nibble bit 3 | RESUME: 0 = restart, 1 = continue |
+| `ui_in[2:0]` | register number for the register view | core number (one-core mode) | one-core mode: nibble bits 2:0 | |
+| `uio[7:0]` | the 8 GPIO pins | | all-core mode: inputs (loader bytes); one-core mode: the running core keeps its pins | |
+| `uo_out[7:0]` | debug view | | readback, one byte per strobe (one-core: per 2 strobes) | |
+
+The cores start halted after reset, because the instruction memory powers up with random contents. They stay halted until the HALT pin has been raised and released once, normally after loading a program. Only core 0 is enabled after reset; the host enables core 1 through config register `0x00`.
+
+Pins owned by a halted (or disabled) core are released (high-Z); the other core's pins keep working.
 
 ### Loading a program
 
-1. HALT = 1, then LOAD = 1.
+1. Halt mode on `ui_in[6]` (0 = all cores), then HALT = 1, then LOAD = 1 (CONFIG = 0).
 2. Toggle STROBE once per byte on `uio_in`: first the **start address**, then each instruction as two bytes, `[15:8]` then `[7:0]`. The address increments after each word.
 3. LOAD = 0: the read pointer returns to the start address; each STROBE toggle steps `uo_out` to the next byte, so the host can compare what it wrote.
 4. Set RESUME, then HALT = 0.
 
-### Debug view (`ui_in[4:3]` while running)
+**Reloading one core while the other runs:** `ui_in[6]` = 1 and the core number on `ui_in[2:0]` before HALT rises. Only that core halts. Send every byte as two nibbles on `ui_in[3:0]`, high nibble first, one STROBE toggle each; `uio` is not used, so the running core keeps its pins. Readback steps one byte per two toggles.
+
+**Config registers** (all-core halt, CONFIG = 1 when LOAD rises, same protocol: the address byte is the register, the value is the low byte of the word): `0x00` enabled cores (reset `01`), `0x01` pin owners (bit i = owner of pin i, reset `00`).
+
+### Debug view (`ui_in[5:4]` while running, core `ui_in[3]`)
 
 | View | `uo_out` |
 |---|---|
@@ -156,7 +164,7 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
 | `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (35 checks) |
-| `test/test.py` (cocotb, 20 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), `STORE` (code built in empty memory and called, first and last address, 2-cycle cost, a store into the next word, never writing while halted), pin owners (`PINOWN`: a core's `OUT_P`, `ZERO` mode and serial unit leave pins it gave away untouched; handing back restores control), start-up (after reset the cores stay held until the first HALT pulse), config registers (enabled-cores mask, host-set pin owners, write and readback), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
+| `test/test.py` (cocotb, 24 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), `STORE` (code built in empty memory and called, first and last address, 2-cycle cost, a store into the next word, never writing while halted), pin owners (`PINOWN`: a core's `OUT_P`, `ZERO` mode and serial unit leave pins it gave away untouched; handing back restores control), start-up (after reset the cores stay held until the first HALT pulse), config registers (enabled-cores mask, host-set pin owners, write and readback), two cores (both cycle-exact at once, halting one leaves the other untouched and releases only its pins, debug core select, `PINOWN` between running cores, reloading core 1 by nibbles while core 0 runs), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 
