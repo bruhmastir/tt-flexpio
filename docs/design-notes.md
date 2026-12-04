@@ -201,6 +201,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-03, Claude: explained step 4 (`STORE` as a 2-cycle jump-type instruction to `pc_e + 1`, sharing the write port with the loader) and reviewed the user's implementation; found by test that removing the stall unit's `valid_e` gate brought back the "DELAY restarts after resume" bug (the user put it back). Claude updated `STORE` comments in `flexpio_isa.vh`/`instruction_decoder.v`, wrote `test_store`, `test_store_cost` and `test_store_halted` (they fail on broken copies: 1-cycle store, swapped bytes, address from the loader, no write, `exec_valid` without `!halt`), and updated README/info.md.
   - 2026-12-03, Claude: explained step 3 (256 words); the user set `ADDR_W = 8` and chose the full 8-bit PC view. Claude tidied the PC-view block's indentation and comments, re-derived the example timing comments for 2-cycle jumps (UART stop bits now `DELAY 518`), updated the debug tests for the new PC view, and wrote `test_full_memory` and `test_high_addresses` (they fail on `ADDR_W` 7, a 7-bit PC view and a 7-bit register jump target).
   - 2026-12-03, Claude: explained the 2-stage pipeline (fetch/execute, bubbles, stalls with a read enable, halt and resume), reviewed the user's `imem.v`/`program_counter.v` pipeline in three rounds, and found by simulation tracing five remaining bugs (taken `JMPA`/`JMPB` not counted as jumps, memory read disabled while halted in a stall, the loader word executing on the HALT-fall cycle, `DELAY` restarting after resume, resume during a bubble repeating the jump); the user wrote all fixes. Claude updated the test build (`imem.v` in `Makefile`, `run.sh`, `info.yaml`), raised the host settle time to 5 clocks for the registered read, moved the Verilog benches to `pc_e`, and wrote `test_jump_cost` and `test_halt_in_bubble` (both fail on broken copies: not-taken 1 cycle, no bubble, resume to `pc_e` in a bubble).
+  - 2026-12-04, Claude: wrote the step 6b decisions into the v2 spec (per-core halt pins, nibble loader replacing the user's register + `STORE` idea, enabled mask reset `01`, released pins of a halted core) and, at the user's request, regrouped `ui_in` so the nibble bits are `ui[3:0]`.
   - 2026-12-03, Claude: completed the v2 spec from decisions the user made (fixed 2-cycle jumps, per-sender 9-bit mailboxes, per-core halt, memory controller with host-set write-protect ranges, bypass and priority, config writes through `ui[3]`), and wrote the build order and test plan.
 
 ## Program loader (protocol decided 2026-12-01)
@@ -288,6 +289,8 @@ Pins: `ui_in[7]` HALT, `ui_in[6]` STROBE, `ui_in[5]` RESUME, `ui_in[4]` LOAD (sh
 - **Hookup in `project.v`:** `waiting = stall || serial_stall || halt`; `in_data = is_in_s ? rx_data : uio_sync2 & rd_data1`; `wr_en_exec` also needs `&& !serial_stall`; `alt_*` into `pin_driver`; status view bit 5 = `busy`. Decoder: expose `instr[1:0]` as `serial_flags` (same bits as `jump_cond`).
 
 ## Pinout (phase 2, agreed 2026-11-29)
+
+(v1 pinout. v2 regroups `ui_in`: see "Halt, loading and debug" under v2.)
 
 | Pins | Running | Halted (loading) |
 |---|---|---|
@@ -407,22 +410,50 @@ Merge only if v2 passes GDS, the gate-level test and the full test suite (checkp
 - **No instruction for one core to halt another** (the only real use would be a watchdog). This is future work, with a free opcode kept for it.
 
 ### Halt, loading and debug (host side)
-- **Per-core halt.** HALT is `ui[7]`. On its rising edge the chip samples a mode pin:
-  - 0: all cores halt.
-  - 1: only the core in `ui[2:0]` halts.
-  - So the host can reload one core while the others keep running.
-- **Config writes:** while halted, `ui[3]` = 1 makes the loader write **config registers** instead of program memory (same byte + STROBE protocol). The config registers are:
-  - the enabled-cores mask;
-  - the write-protect ranges;
-  - write priority;
-  - the initial pin owners.
-- **Debug core select:** `ui[5]` (RESUME) selects the core shown by the debug view while running. It is sampled as RESUME only when HALT falls.
-  - Scalable alternative for more than 2 cores: a 3-bit host-set register.
-- **New status bits** in the status view:
-  - stalled on `RECV`;
-  - stalled on `SEND`;
-  - protection fault (sticky);
-  - write collision (sticky).
+(Updated 2026-12-04, step 6b decisions. Replaces the phase 2 pinout for v2.)
+
+**v2 `ui_in` pinout.** Regrouped so the nibble-loader data bits are `ui[3:0]`, side by side. The control pins sit on top.
+
+| Pin | Running | HALT rises (sampled) | Halted | HALT falls (sampled) |
+|---|---|---|---|---|
+| `ui[7]` | HALT = 0 | HALT = 1 | HALT = 1 | HALT = 0 |
+| `ui[6]` | ignored | **halt mode**: 0 = all cores, 1 = one core | STROBE (both edges count) | ignored |
+| `ui[5]` | debug view bit 1 | — | **LOAD**: 1 = write, 0 = readback | — |
+| `ui[4]` | debug view bit 0 | — | **CONFIG**: 1 = config registers, 0 = program memory | — |
+| `ui[3]` | debug core select | — | one-core mode: nibble bit 3 | **RESUME** |
+| `ui[2:0]` | register number for the register view | **core select** (one-core mode) | one-core mode: nibble bits 2:0 | — |
+
+- Changes from v1: LOAD moves `ui[4]` -> `ui[5]`, CONFIG `ui[3]` -> `ui[4]`, RESUME `ui[5]` -> `ui[3]`, debug view select `ui[4:3]` -> `ui[5:4]`. HALT, STROBE and the register number stay. The tests' host helpers move with it.
+- `ui[6]` is safe to share: STROBE only counts while halted, and the mode is only sampled on the HALT rising edge. The host sets the mode first, then raises HALT, then starts strobing.
+- `ui[3]` is safe to share: RESUME is only read on the HALT falling edge, and the debug core select only matters while running.
+
+**Per-core halt.** When HALT rises, the chip latches the mode (`ui[6]`) and, in one-core mode, the core number (`ui[2:0]`; only bit 0 is used with 2 cores). The latched values hold until HALT falls.
+- All-core mode: every core halts, as in v1.
+- One-core mode: only the selected core halts; the others keep running, cycle-exact.
+- `halted[1:0]`: each core gets its own `halt_c` and `halt_fall_c`. A core that is disabled in the enabled mask stays halted whatever the pins do.
+
+**Loader, two data paths, chosen by the latched mode.** The byte protocol (address byte first, then `[15:8]`, `[7:0]` per word, auto-increment, readback when LOAD falls) is the same in both.
+- **All-core mode: 8-bit, on `uio_in[7:0]`,** one byte per strobe. Fast start-up loading. All `uio_oe` = 0, so the host can drive `uio`.
+- **One-core mode: 4-bit nibbles, on `ui[3:0]`,** two strobes per byte, **high nibble first**. So 2 strobes for the address and 4 per word. `uio` is not touched, so the running core keeps its pins.
+  - Cost: a 4-bit holding register and a nibble-phase bit in the loader, plus a 2-to-1 mux on its data input.
+  - The loader writes through the **halted core's** memory port (never the running core's), as `STORE` does.
+  - Readback: `uo_out` still shows a full byte per word half. In nibble mode the readback byte advances every 2 strobes, in step with the write side.
+  - Chosen over the user's first idea (load R1-R3 over the spare pins, then single-step a fixed `STORE R3, R1, R2` word): that needs a single-step mode in the halted core, the fixed word is random at power-up and can be overwritten, and it costs 6 strobes per word instead of 4.
+- **Config writes:** CONFIG (`ui[4]`) = 1 while halted makes the loader write config registers instead of program memory, same protocol. Only allowed in all-core mode (the config affects every core). Registers:
+  - `0x00` enabled-cores mask, **reset `01`** (only core 0 runs, so all v1 programs and tests work unchanged and core 1 never runs random memory);
+  - `0x01` initial pin owners (the host's write port into the pin controller);
+  - later (step 8): write-protect ranges, write priority.
+
+**Pins of a halted core are released.** `uio_oe = pin_oe & ~halted_pins`, where `halted_pins` is the set of pins owned by a halted core. In all-core mode that is every pin (as in v1); in one-core mode only the halted core's pins go high-Z, and the running core's pins keep working. Pin state is kept, so the pins come back as they were on resume.
+
+**Debug view:** while running, `ui[3]` picks the core shown by the debug view, `ui[5:4]` picks the view and `ui[2:0]` the register.
+- Scalable alternative for more than 2 cores: a 3-bit host-set register.
+
+**New status bits** in the status view:
+- stalled on `RECV`;
+- stalled on `SEND`;
+- protection fault (sticky);
+- write collision (sticky).
 
 ### Central pin controller
 - **State:** it holds the only pin state (level and direction) and an **owner for each pin** (1 bit for 2 cores, wider for more).
@@ -476,7 +507,8 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
 5. **Pin controller with owners** (still one core, every pin owned by core 0).
    - Test: the existing protocol tests pass unchanged.
 6. **Second core.**
-   - Covers: per-core halt, the enabled mask, core 1 at 128, config writes through `ui[3]`, and debug core select.
+   - Covers: per-core halt, the enabled mask, core 1 at 128, config writes through CONFIG (`ui[4]`), the nibble loader, the regrouped pinout, and debug core select.
+   - Sub-steps (6b): dual-port `imem` (two read ports, two registered write ports, cross-port forward, port 0 wins for now); per-core `PINOWN` inputs in `pin_driver`; `halted[1:0]` with per-core halt and `halt_imem_q`; `config_regs.v`; the nibble path in the loader; `NUM_CORES = 2` and `uio_oe = pin_oe & ~halted_pins`.
    - Tests:
      - UART on core 0 and SPI on core 1 run at the same time, each still cycle-exact;
      - halt and reload core 1 while core 0 keeps transmitting with no glitch;
