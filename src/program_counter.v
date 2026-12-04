@@ -1,5 +1,6 @@
 module program_counter #(
-	parameter ADDR_W = 7         		// Address width: 7 = 128 words, 8 = 256 words (ISA allows up to 8)
+	parameter ADDR_W = 7,         		// Address width: 7 = 128 words, 8 = 256 words (ISA allows up to 8)
+	parameter START_ADDR = 0			// Address to start from when resetting or restarting
 ) (
 	input wire clk,
 	input wire rst_n,          			// Active-low reset
@@ -33,8 +34,8 @@ module program_counter #(
 
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
-			pc_f <= {ADDR_W{1'b0}};        // On reset, start at line 0
-			pc_e <= {ADDR_W{1'b0}};        // On reset, start at line 0
+			pc_f <= {START_ADDR[ADDR_W-1:0]};        // On reset, start at line 0
+			pc_e <= {START_ADDR[ADDR_W-1:0]};        // On reset, start at line 0
 			ret0 <= {ADDR_W{1'b0}};
 			ret1 <= {ADDR_W{1'b0}};
 			ret2 <= {ADDR_W{1'b0}};
@@ -44,8 +45,8 @@ module program_counter #(
 			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
 		end else begin
 			if (restart) begin
-				pc_f   <= {ADDR_W{1'b0}};        // On restart, start at line 0
-				pc_e   <= {ADDR_W{1'b0}};        // On restart, start at line 0
+				pc_f   <= {START_ADDR[ADDR_W-1:0]};        // On restart, start at line 0
+				pc_e   <= {START_ADDR[ADDR_W-1:0]};        // On restart, start at line 0
 				valid_e <= 1'b0;
 				// Restart = run the program from the top. Clear the return stack and the stall unit
 				// so nothing from the old run leaks in (e.g. a stray RET). Registers and pin states
