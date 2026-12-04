@@ -1604,3 +1604,49 @@ async def test_nibble_load(dut):
     for i, w in enumerate(assemble(ASM_CORE0_SQ)):
         h.check(f"core 0 program intact @{i:02x}", await h.read_word(), w, 16)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Nibble reload of CORE 0 (port 0 in one-core mode), the mirror of test_nibble_load. Core 1 keeps
+# its exact square wave on pin 4 and its pins 7-5 driven, core 0's pin 0 is released while halted,
+# and core 1's half of memory reads back unchanged afterwards.
+# --------------------------------------------------------------------------------------------------
+ASM_CORE0_SQ_FAST = """
+loop:   OUT_I 1, 0x01
+        DELAY 3
+        OUT_I 0, 0x01
+        DELAY 3
+        JMP   loop
+"""
+SQ0_FAST = {("1", 4), ("0", 6)}
+
+
+@cocotb.test()
+async def test_nibble_load_core0(dut):
+    h = await start(dut)
+    await load_two_cores(h)
+    await h.clks(50)
+    rec = cocotb.start_soon(record(h, 6000))
+    await h.clks(20)
+
+    await h.set_halt(1, core=0)
+    h.check("core 0 halted: pin 0 released", int(h.pad_bit(0) == "z"), 1)
+    h.check("core 0 halted: pins 7-5 still driven by core 1", int(h.pad()[0:3] == "000"), 1)
+    await h.load(assemble(ASM_CORE0_SQ_FAST), addr=0x00)   # nibbles on ui[3:0], read back
+    h.set_resume(0)
+    await h.set_halt(0)
+    pads = await rec
+
+    h.check("reload of core 0: core 1's square wave never glitched",
+            int(set(run_lengths(pads, 4)[:-1]) == SQ1), 1)
+    p0 = run_lengths(await record(h, 200), 0)
+    h.check("core 0 restarted with the new program", int(len(p0) >= 8 and set(p0[:-1]) == SQ0_FAST), 1)
+
+    # Core 1's program is untouched: read it back with an all-core halt
+    await h.set_halt(1)
+    await h.set_load(1)
+    await h.send_byte(0x80)
+    await h.set_load(0)
+    for i, w in enumerate(assemble(ASM_CORE1_SQ)[0x80:]):
+        h.check(f"core 1 program intact @{0x80 + i:02x}", await h.read_word(), w, 16)
+    h.summary()
