@@ -14,6 +14,7 @@ The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabric
 
 **Pins.**
 - `OUT_P` / `OUT_I` set the selected pins to a register value or an immediate bit. A mode field decides what the other pins do: hold, drive 0, or release (high-Z). Release gives open-drain lines for I2C.
+- `PINOWN` gives pins an owner (a core number). A core's `OUT_P`/`OUT_I` and serial unit only change pins it owns. With one core, all pins belong to core 0 after reset.
 - `IN_P` reads the pins into a register.
 - `WAIT` stalls until the pins match a pattern; `DELAY` stalls for 1 to 2048 cycles.
 

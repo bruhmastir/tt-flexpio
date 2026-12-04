@@ -1161,3 +1161,59 @@ async def test_store_halted(dut):
     await h.set_load(0)
     h.check("after resume: STORE writes again", await h.read_word(), 0x0011, 16)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Pin owners (single core). PINOWN hands pins 0 and 1 to core 1, which does not exist yet: core 0's
+# OUT_P, its ZERO mode and its serial unit must then leave those pins alone, at their old level.
+# Handing them back restores control. A PINOWN word in front of the decoder while halted does nothing.
+# --------------------------------------------------------------------------------------------------
+ASM_PINOWN = """
+        LDI    R1, 0x0F
+        OUT_P  R1, R1           ; pins 3:0 = 1111
+        LDI    R2, 0x03
+        LDI    R3, 1
+own1:   PINOWN R2, R3           ; pins 0, 1 -> core 1
+        OUT_P  R0, R1           ; 3:0 = 0000, but only pins 2, 3 may change
+        OUT_P  R0, R0, ZERO     ; unselected pins driven 0: pins 4-7 yes, 0 and 1 no
+        LDI    R7, 0
+        LDI    R6, 4
+        RATE   R7, R6
+        OUT_S  R0, 0, 8         ; serial zeros on pin 0, which core 0 no longer owns
+        DELAY  300
+        PINOWN R2, R0           ; pins 0, 1 back to core 0
+        OUT_P  R0, R1           ; 3:0 = 0000
+        DELAY  2000             ; the host halts in here
+        OUT_P  R1, R1           ; 3:0 = 1111
+park:   JMP    park
+"""
+
+
+@cocotb.test()
+async def test_pinown(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    prog = assemble(ASM_PINOWN)
+    own1 = prog.index(assemble("PINOWN R2, R3")[0])
+    await h.load(prog)
+    await h.run()
+    await h.wait_for(lambda: h.pad() == "00000011", 100, "pins 0, 1 kept at 1, the rest driven 0")
+    bad = 0
+    for _ in range(200):        # covers the whole OUT_S (8 bits x 4 clocks) and part of the DELAY
+        await h.clks(1)
+        bad += h.pad() != "00000011"
+    h.check("cycles where core 0 changed a pin it gave away (OUT_S included)", bad, 0)
+    await h.wait_for(lambda: h.pad() == "00000000", 400, "pins handed back: OUT_P clears 3:0")
+    h.check_pad("after PINOWN back to core 0", "00000000")
+    # Halt in the DELAY with the loader pointing at PINOWN R2, R3 (R2 = 3, R3 = 1 still)
+    await h.clks(200)
+    await h.set_halt(1)
+    await h.set_load(1)
+    await h.send_byte(own1)
+    await h.set_load(0)
+    await h.clks(20)
+    h.set_resume(1)
+    await h.set_halt(0)
+    await h.wait_for(lambda: h.pad() == "00001111", 2500, "final OUT_P drives 3:0 = 1111")
+    h.check_pad("PINOWN not executed while halted: core 0 still owns pins 0, 1", "00001111")
+    h.summary()

@@ -72,6 +72,7 @@ module tt_um_bruhmastir_flexpio (
 	wire [2:0]  bit_count;      // IN_S / OUT_S bit count ([4:2])
 	wire		valid_e;		// 0 = bubble, 1 = normal
 	wire    	store_we;		// Enable write for store instructions
+	wire   		set_owner;		// Enable changing the owner register by PINOWN
 
 	// ------------------------------------------------------------------------------------------------------------
 	// Wires from the instruction memory
@@ -322,7 +323,8 @@ module tt_um_bruhmastir_flexpio (
 		.target_pin(target_pin),
 		.bit_count(bit_count),
 		.serial_flags(serial_flags),
-		.store_en(store_we)
+		.store_en(store_we),
+		.set_owner(set_owner)
 	);
 
 	// ALU instantiation
@@ -402,13 +404,23 @@ module tt_um_bruhmastir_flexpio (
 	pin_driver u_pin_driver (
 		.clk(clk),
 		.rst_n(rst_n),
-		.update(pin_upd_exec),
-		.mask(out_mask),
-		.value(out_value),
-		.mode(out_mode),
-		.alt_sel(alt_sel),
-		.alt_out(alt_out),
-		.alt_oe(alt_oe),
+		.set_owner(set_owner),
+		.Rmask(rd_data1),
+		.Rowner(rd_data2),
+		.update0(pin_upd_exec),
+		.mask0(out_mask),
+		.value0(out_value),
+		.mode0(out_mode),
+		.update1(1'b0),
+		.mask1(8'h00),
+		.value1(8'h00),
+		.mode1(2'b00),
+		.alt_sel0(alt_sel),
+		.alt_out0(alt_out),
+		.alt_oe0(alt_oe),
+		.alt_sel1(8'h00),
+		.alt_out1(8'h00),
+		.alt_oe1(8'h00),
 		.pin_out(pin_out),
 		.pin_oe(pin_oe)
 	);
