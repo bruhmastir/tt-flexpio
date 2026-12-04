@@ -100,6 +100,24 @@ Things the rules require that are easy to forget:
 - It also needs hard-macro placement, Metal4 power hookup and LibreLane config work. Ken Pettit's walkthrough covers these.
 - Plan: keep the instruction memory behind a clean read and write interface so it can be swapped later.
 
+### v2 area budget (estimate 2026-12-04, Claude; fill in from the GDS run on `668d099`)
+Scale from the v1 run: 15,791 cells = 21.3 % utilisation, so **1 % ≈ 740 cells**, and the 8x4 area holds very roughly 74K cells at 100 %. Above about 60-70 % placement and timing get hard, so the **working limit is about 45K cells**.
+
+| Block | v1 measured / estimate | v2 estimate (2 cores, 256 words, flip-flop memory) | From the GDS run |
+|---|---|---|---|
+| Instruction memory (flops, write enables, read muxes) | ~6K + ~2.3K hold fixes (128 words, 1 read port) | ~12K + ~4.5K hold fixes (256 words, 2 read ports, 2 write ports, forwards) | |
+| One core (decoder, regs, ALU, PC, stack, stall, serial) | ~5K | ~5K each, **~10K** | |
+| Loader, nibble front end, config regs, debug mux, pin driver, sync | ~2K | ~2.5K | |
+| **Total now** | 15.8K (21 %) | **~29K (~39 %)** | |
+| Step 7 mailboxes (2-deep queues, status pages) | | ~0.2K | |
+| Step 8 memory controller (2 ranges, compares, sticky bits, priority) | | ~0.5K | |
+| **After step 8** | | **~30K (~40 %)** | |
+| Step 9 SRAM macro instead of flops | | saves ~16K cells but the macro takes ~1.8 tiles (~22 % of the area) plus keep-out space | |
+
+- **Reading it:** steps 7-8 are small; the memory is most of the design. If the run shows more than about 50 % utilisation, the first lever is `ADDR_W` 7 (halves the memory, ~8K cells) or the SRAM macro.
+- **Check when the run finishes:** utilisation, cell count, flop count (expect ~4.1K memory + ~0.6K other), hold-fix count, worst slack at the slow corner and which path it is.
+- A local yosys count was tried; the WebAssembly build runs out of memory on the 256-word flop memory, so these numbers stay estimates until the run reports.
+
 ## Program loading
 
 - **Not an instruction.** The core can't run an instruction to load a program that isn't there yet.
@@ -208,6 +226,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-04, Claude: step 6b part 1 (dual-port memory, user's RTL): review (forward priority had to match the array's port 0 priority), repointed the pins/stall benches to `instr0`, and wrote `test/imem2p/tb_imem2p.v` (both ports at once, same-address write, cross-port forwarding, read enables), mutation-checked 7/7.
   - 2026-12-04, Claude: wrote the step 6b decisions into the v2 spec (per-core halt pins, nibble loader replacing the user's register + `STORE` idea, enabled mask reset `01`, released pins of a halted core) and, at the user's request, regrouped `ui_in` so the nibble bits are `ui[3:0]`.
   - 2026-12-03, Claude: completed the v2 spec from decisions the user made (fixed 2-cycle jumps, per-sender 9-bit mailboxes, per-core halt, memory controller with host-set write-protect ranges, bypass and priority, config writes through `ui[3]`), and wrote the build order and test plan.
+  - 2026-12-04, Claude (while waiting for the GDS run on `668d099`, at the user's request): the detailed step 7 mailbox design and its parts, then updated with the user's decisions (2-deep FIFO per direction, status view pages, sticky-bit config registers for step 8); a v2 area budget estimate to fill in from the GDS run; `docs/how-it-works-6b.md`, an explainer of parts 5-7 for the write-up; `test_nibble_load_core0` (reload core 0 alone through port 0 while core 1 runs), mutation-checked 4 of 5 caught (the miss is equivalent: `nib_hi` is overwritten on the same edge it is read). 25/25 cocotb tests and all benches pass. Mutation runs must pass `SRC_DIR=` on the `make` command line; as an environment variable the Makefile's own assignment wins and the real sources are tested.
 
 ## Program loader (protocol decided 2026-12-01)
 
@@ -471,10 +490,46 @@ Merge only if v2 passes GDS, the gate-level test and the full test suite (checkp
 ### Mailboxes
 - **One inbox per sender per core:** each core has one inbox from every other core, so there are no collisions and no priority rule.
   - 2 cores: 2 inboxes. 4 cores: 12.
-- **Each inbox is 9 bits:** 8 data bits plus a **full** bit. So a message of 0 is "full = 1, data = 0", not "empty".
+- **Each inbox is a 2-deep queue** (changed 2026-12-04 from a single 9-bit box; see the detailed design below): 8 data bits per slot plus a count. A message of 0 is "count 1, data 0", not "empty".
 - **Deadlock** (a core waits on `RECV` for a message that never comes) is a program bug, like `WAIT` on a pin that never changes.
   - The status bit makes it visible, and per-core halt recovers from it.
   - Programs that must not block poll with `MBOX`.
+
+### Mailboxes: detailed design (decided 2026-12-04: Claude's proposal; the user chose a 2-deep queue per direction and the status pages)
+**Where they live.** One shared `mailbox.v`, instantiated once in `project.v`, not inside the cores (a box is written by one core and read by another). For 2 cores it holds two boxes: `box[1][0]` (core 0 -> core 1) and `box[0][1]` (core 1 -> core 0). Generalises to `box[to][from]` for `from != to`.
+
+**Each box is a FIFO queue, `MBOX_DEPTH` = 2 (parameter, 1 or 2)** (user's idea, 2026-12-04): a sender does not stall just because the receiver is one message late. Order is kept (`RECV` takes the oldest). Two independent boxes were rejected: the receiver could not tell which came first. Storage per box: 2 x 8 data bits plus a 2-bit count (0, 1, 2). `MBOX_DEPTH` = 1 falls back to the single box if area or timing needs it, with no program changes. About 40 flops and 160 cells for 2 cores.
+
+In the rules below, "full" means the count equals `MBOX_DEPTH` and "empty" means the count is 0.
+
+**Timing rules (cycle-exact, no data dependence beyond the stall):**
+- `SEND n, Rs` stalls while `box[n][me]` is full (from the *registered* count). On the cycle it completes, `Rs` joins the queue at the next clock edge.
+- `RECV Rd, n` stalls while `box[me][n]` is empty. On the cycle it completes, `Rd` is written with the oldest message, which leaves the queue at the next edge.
+- Both look only at the registered count, so there is no combinational path from one core's decoder to the other core's stall.
+- **Latency:** a `SEND` completing at cycle t lets a waiting `RECV` complete at t+1, exactly. **Throughput** with depth 2: one message per cycle (a `SEND` and a `RECV` on the same queue in the same cycle both complete when it holds 1 message). With depth 1 it would be one per 2 cycles.
+- **Same cycle on one queue:** each side checks the registered count. Full: `RECV` completes, `SEND` stalls one cycle. Empty: `SEND` completes, `RECV` stalls one cycle and gets the new message next cycle. In between: both complete, the count stays the same. No message is ever lost or duplicated.
+- **Invalid core number** (`n == me` or `n >= NUM_CORES`): `SEND` and `RECV` are NOPs that take 1 cycle and never stall; `RECV` leaves `Rd` unchanged. (Alternative: stall forever, which shows up as a deadlock. NOP chosen because it is easier to see in the PC view and cannot hang a core.) `MBOX` shows 0 for those bits.
+- `MBOX Rd, IN`: bit k = at least one message from core k waiting. `MBOX Rd, OUT`: bit k = my queue to core k is full (a `SEND` to k would stall). Bits above `NUM_CORES - 1` and bit `me` are 0. Never stalls.
+
+**Inside the core.**
+- New decoder flags `is_send`, `is_recv`, `is_mbox`, plus `mbox_core = instr[10:8]` for `SEND` and `instr[7:5]` for `RECV`, and `mbox_out = instr[0]`.
+- New stall `mbox_stall = (is_send && !send_ok) || (is_recv && !recv_ok)`, from the mailbox. It joins `stall` (so `waiting`, `imem_ren` and the PC freeze), and `wr_en_exec` also needs `!mbox_stall` (unlike `WAIT`, a stalled `RECV` has a register write it must not do yet).
+- Write data: `RECV` and `MBOX` use source `01` (I/O unit), with `in_data = is_recv ? recv_data : is_mbox ? mbox_bitmap : (IN_P/IN_S as now)`. No new write-source code is needed.
+- Core ports: out `send_en` (completes this cycle, i.e. `is_send && send_ok && !halt`), `recv_en`, `mbox_core[2:0]`, `send_data[7:0]` (`rd_data1`, field `[7:5]`); in `send_ok`, `recv_ok`, `recv_data[7:0]`, `mbox_in[7:0]`, `mbox_out[7:0]`.
+- A halted core executes nothing, so it never sends or receives. Its boxes keep their contents.
+
+**Clearing.** Reset clears every box. **Restart** of core i (HALT falls with RESUME = 0 while i is selected) clears every box to and from core i, so a reloaded program does not see stale messages. **Resume** keeps them. A core that is waiting on `RECV` when the other core is restarted keeps waiting until the new program sends.
+
+**Status view pages** (decided 2026-12-04). In the status view (`ui[5:4]` = 11) the register number `ui[2:0]` is unused, so it picks a page. No new pins.
+- **Page 0** (`ui[2:0]` = 0): the existing byte, with bit 1 = stalled on `RECV`, bit 0 = stalled on `SEND` (the two free bits).
+- **Page 1:** bit 7 = protection fault (sticky, step 8), bit 6 = write collision (sticky, step 8), bits 3:2 = how many messages are waiting in my inbox from the other core (0-2), bits 1:0 = how many are in my queue to it (0-2). Others 0.
+- Pages 2-7 read 0 (free for later).
+- Step 7 builds the paging with page 1's mailbox counts; step 8 fills bits 7:6.
+- **Step 8 also adds config registers** for the sticky bits (decided 2026-12-04): the host reads them while halted (all-core mode, like the enabled mask); writing a 1 to a bit clears it. Register numbers are chosen in step 8.
+
+**Host access:** none planned. The host sees the stall bits and can restart a core; reading boxes directly is future work.
+
+**Timing watch:** `send_ok` goes through a mux on `mbox_core` into the stall and then the PC and memory read enable, like the `WAIT` path. Check it in part 4.
 
 ### New instructions (proposed encodings)
 
@@ -549,9 +604,15 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
      - halt and reload core 1 while core 0 keeps transmitting with no glitch;
      - the `ZERO`/`Z` modes of one core never touch the other core's pins;
      - `PINOWN` hands a pin over.
-7. **Mailboxes.**
+7. **Mailboxes.** Detailed plan proposed 2026-12-04 (see "Mailboxes: detailed design (proposed)" below). Parts, one per commit:
+     1. **ISA and decoder:** `OP_SEND`, `OP_RECV`, `OP_MBOX` in `flexpio_isa.vh`; decoder flags `is_send`, `is_recv`, `is_mbox`, the core-number field, the IN/OUT bit; `RECV` and `MBOX` write with `wr_data_src = 01` (I/O unit). Assembler and its tests. Nothing connected yet, so the full suite passes unchanged.
+     2. **`mailbox.v`** on its own (FIFO, `MBOX_DEPTH` = 2), with a Verilog bench `test/mbox`: send then receive, a message of 0, order kept, two sends without a receive do not stall but a third does, same-cycle `SEND` + `RECV` at counts 0, 1 and 2, invalid core numbers, clear on restart, `MBOX_DEPTH` = 1.
+     3. **Core and top-level wiring:** the mailbox ports on `pio_core`, the new stalls in `waiting`/`imem_ren`/`wr_en_exec`, `in_data` mux, status bits `[1:0]` and status page 1, the restart clear. cocotb tests from the list below.
+     4. GDS run and timing check.
    - Tests:
      - a message of 0 is still a message;
+     - two messages queue in order, a third `SEND` stalls;
+     - status page 1 shows the queue counts;
      - `SEND` and `RECV` stall only as specified;
      - the `MBOX` bitmaps;
      - a deadlock shows the status bit and is recovered by per-core halt;
