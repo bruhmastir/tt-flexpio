@@ -63,6 +63,22 @@ module tt_um_bruhmastir_flexpio (
 	wire [1:0] dbg_sel = ui_in_sync2[4:3];
 	wire [2:0] dbg_reg = ui_in_sync2[2:0];
 
+	// Which cores the current halt applies to. Loaded when HALT rises at the sync1 stage,
+	// so it is valid by the time `halt` rises one cycle later.
+	wire halt_rise_s1 = ui_in_sync1[7] & ~ui_in_sync2[7];
+
+	// Part 3: every core is selected (all-core mode). Part 5 replaces this with the
+	// mode pin and the core number.
+	wire [NUM_CORES-1:0] sel_now = {NUM_CORES{1'b1}};
+
+	reg  [NUM_CORES-1:0] sel_q;
+	wire [NUM_CORES-1:0] sel_d = halt_rise_s1 ? sel_now : sel_q;   // value sel_q takes next
+
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) sel_q <= {NUM_CORES{1'b1}};   // after reset, every core is halted
+		else        sel_q <= sel_d;
+	end
+
 	// Startup HALT gating
 	reg started;
 	always @(posedge clk or negedge rst_n) begin
@@ -76,15 +92,17 @@ module tt_um_bruhmastir_flexpio (
 	wire halt = halt_pin || !started;
 
 	// Dedicated HALT replica flop for imem_raddr mux (reduces fanout/buffer chain)
-	wire halt_next = ui_in_sync1[7] || (!started && !halt_fall);
-	(* keep = "true" *) reg halt_imem_q;
+	wire [NUM_CORES-1:0] halt_c      = ({NUM_CORES{halt_pin}} & sel_q) | {NUM_CORES{!started}};
+	wire [NUM_CORES-1:0] halt_fall_c =  {NUM_CORES{halt_fall}} & sel_q;
+
+	// One cycle early (sync1 lookahead), registered, per core: the memory read-address mux
+	wire [NUM_CORES-1:0] halt_next_c = ({NUM_CORES{ui_in_sync1[7]}} & sel_d)
+	                                 | {NUM_CORES{!started && !halt_fall}};
+	(* keep = "true" *) reg [NUM_CORES-1:0] halt_imem_q;
 
 	always @(posedge clk or negedge rst_n) begin
-		if (!rst_n) begin
-			halt_imem_q <= 1'b1;
-		end else begin
-			halt_imem_q <= halt_next;
-		end
+		if (!rst_n) halt_imem_q <= {NUM_CORES{1'b1}};
+		else        halt_imem_q <= halt_next_c;
 	end
 
 	// =========================================================================
@@ -154,8 +172,8 @@ module tt_um_bruhmastir_flexpio (
 			) u_core (
 				.clk          (clk),
 				.rst_n        (rst_n),
-				.halt         (halt),
-				.halt_fall    (halt_fall),
+				.halt         (halt_c[i]),
+				.halt_fall    (halt_fall_c[i]),
 				.resume       (resume),
 				.instr        (instr0),
 				.ui_in_pins   (ui_in_sync2),
@@ -190,11 +208,11 @@ module tt_um_bruhmastir_flexpio (
 	// IMEM Arbitration (Loader vs. Core(s))
 	// =========================================================================
 	// Port 0: the loader when halted, otherwise core 0
-	assign imem_raddr0 = halt_imem_q ? load_raddr : core_pc_f[0];
-	assign imem_ren0   = halt        ? 1'b1       : core_imem_ren[0];
-	assign imem_we0    = halt        ? load_we    : core_imem_we[0];
-	assign imem_waddr0 = halt        ? load_waddr : core_imem_waddr[0];
-	assign imem_wdata0 = halt        ? load_wdata : core_imem_wdata[0];
+	assign imem_raddr0 = halt_imem_q[0]   ? load_raddr : core_pc_f[0];
+	assign imem_ren0   = halt_c[0]        ? 1'b1       : core_imem_ren[0];
+	assign imem_we0    = halt_c[0]        ? load_we    : core_imem_we[0];
+	assign imem_waddr0 = halt_c[0]        ? load_waddr : core_imem_waddr[0];
+	assign imem_wdata0 = halt_c[0]        ? load_wdata : core_imem_wdata[0];
 
 	imem #(
 		.ADDR_W(ADDR_W)
@@ -232,11 +250,11 @@ module tt_um_bruhmastir_flexpio (
 
 	generate
 		if (NUM_CORES == 2) begin : gen_pin_dual
-			assign drv_set_owner1  = !halt && core_set_owner[1];
+			assign drv_set_owner1  = !halt_c[1] && core_set_owner[1];
 			assign drv_owner_mask1 = core_owner_mask[1];
 			assign drv_owner_vals1 = core_owner_vals[1];
 
-			assign drv_update1    = core_pin_update[1] && !halt;
+			assign drv_update1    = core_pin_update[1] && !halt_c[1];
 			assign drv_mask1      = core_pin_mask[1];
 			assign drv_value1     = core_pin_value[1];
 			assign drv_mode1      = core_pin_mode[1];
@@ -259,10 +277,10 @@ module tt_um_bruhmastir_flexpio (
 	pin_driver u_pin_driver (
 		.clk       (clk),
 		.rst_n     (rst_n),
-		.set_owner0 (core_set_owner[0] && !halt),
+		.set_owner0 (core_set_owner[0] && !halt_c[0]),
 		.Rmask0     (core_owner_mask[0]),
 		.Rowner0    (core_owner_vals[0]),
-		.update0   (core_pin_update[0] && !halt),
+		.update0   (core_pin_update[0] && !halt_c[0]),
 		.mask0     (core_pin_mask[0]),
 		.value0    (core_pin_value[0]),
 		.mode0     (core_pin_mode[0]),
