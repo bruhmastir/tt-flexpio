@@ -3,7 +3,9 @@
 ; starting with SYNC (0x80), through the mailbox. Core 0 turns the bytes into D+/D- levels:
 ;   NRZI (a 0 bit toggles the line, a 1 keeps it), bit stuffing (a 0 after six 1s), and the
 ;   end of packet (SE0 for 2 bits, J for 1 bit, then release). 40 clocks per bit at 60 MHz.
-; The packet ends when core 1 has no more bytes queued at a byte boundary (MBOX IN).
+; The packet ends when core 1 has no more bytes queued at a byte boundary (MBOX IN). Then core 0
+; releases the lines and waits for the next packet, so the host can reload core 1 alone with a new
+; packet (usb_packet.py writes core 1's program for any PID and payload) while core 0 keeps running.
 ; Every path between two OUT_P is exactly 40 cycles; every jump costs 2 cycles, taken or not.
 ; Run by test_usb_ls_tx (test/test.py), which decodes the pins with its own NRZI decoder.
 ;
@@ -13,11 +15,12 @@
 ; R5 = 3 (pin mask, and the toggle)  R6 scratch  R7 jump target
 
         LDI   R5, 3
+next:   RECV  R1, 1             ; first byte (SYNC); waits for core 1
         LDI   R3, 0x02          ; J
-        OUT_P R3, R5            ; drive idle J
+        OUT_P R3, R5            ; drive idle J for about a bit before SYNC
         LDI   R4, 1             ; ones tracker: doubles on each 1, bit 6 set = six 1s in a row
-        RECV  R1, 1             ; first byte (SYNC); waits for core 1
         LDI   R2, 1
+        DELAY 29
 
 bit:    AND   R6, R1, R2        ; t9 (counting from the previous OUT_P)
         ADD   R2, R2, R2
@@ -58,4 +61,4 @@ eop:    DELAY 29                ; t11
         OUT_P R3, R5            ; t120: J
         DELAY 39
         OUT_P R0, R0, Z         ; t160: release D+ and D-
-done:   JMP   done
+        JMP   next              ; wait for the next packet
