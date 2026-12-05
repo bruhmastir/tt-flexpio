@@ -22,6 +22,7 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	localparam ADDR_W    = 8;
 	localparam NUM_CORES = 2; // Set to 1 or 2
+	localparam USE_SRAM  = 1; // 1 = IHP 2-port SRAM macro (needs ADDR_W = 8), 0 = flip-flop memory
 
 	// =========================================================================
 	// Input Synchronization & Control Edge Detection
@@ -287,7 +288,8 @@ module tt_um_bruhmastir_flexpio (
 	endgenerate
 
 	imem #(
-		.ADDR_W(ADDR_W)
+		.ADDR_W   (ADDR_W),
+		.USE_SRAM (USE_SRAM)
 	) u_instr_mem (
 		.clk    (clk),
 		// Port 0: core 0 / loader
