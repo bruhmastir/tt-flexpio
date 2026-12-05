@@ -135,12 +135,22 @@ module tb_imem2p;
 			@(negedge clk);
 			we0 = 0; ren0 = 0;
 			check(instr0, 16'h6060, "sram: port 0 write keeps instr0");
+			@(negedge clk);
+			we1 = 1; waddr1 = 8'h65; wdata1 = 16'h6565; ren1 = 1; raddr1 = 8'h20;
+			@(negedge clk);
+			we1 = 0; ren1 = 0;
+			check(instr1, 16'hAAAA, "sram: port 1 write keeps instr1");
 			// a write to a DIFFERENT address than the other port reads is not forwarded
 			@(negedge clk);
 			we0 = 1; waddr0 = 8'h63; wdata0 = 16'h6363; ren1 = 1; raddr1 = 8'h20;
 			@(negedge clk);
 			we0 = 0; ren1 = 0;
 			check(instr1, 16'hBBBB, "sram: other-address write not forwarded");
+			@(negedge clk);
+			we1 = 1; waddr1 = 8'h66; wdata1 = 16'h6666; ren0 = 1; raddr0 = 8'h10;
+			@(negedge clk);
+			we1 = 0; ren0 = 0;
+			check(instr0, 16'hAAAA, "sram: other-address write not forwarded (1 -> 0)");
 			// same-address write on both ports: port 1's write must be blocked at the macro
 			// (the model happens to let port A win anyway; the silicon is undefined)
 			@(negedge clk);
