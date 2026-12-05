@@ -1137,8 +1137,8 @@ async def test_store(dut):
 
 
 # --------------------------------------------------------------------------------------------------
-# STORE takes exactly 2 cycles, and a STORE into the very next word runs the new word, not the old
-# one (the next instruction is fetched again after the write). Same edge-gap method as test_jump_cost.
+# STORE takes exactly 3 cycles (execute, write, refetch; step 9), and a STORE into the very next word
+# runs the new word, not the old one (the next instruction is fetched again after the write). Same edge-gap method as test_jump_cost.
 # --------------------------------------------------------------------------------------------------
 ASM_STORE_COST = """
         LDI   R5, 0xF0
@@ -1150,7 +1150,7 @@ ASM_STORE_COST = """
         OUT_I 1, 0x01       ; edge 0
         OUT_I 0, 0x01       ; edge 1: baseline
         STORE R5, R0, R0
-        OUT_I 1, 0x01       ; edge 2: STORE costs 2
+        OUT_I 1, 0x01       ; edge 2: STORE costs 3
         STORE R6, R2, R3    ; overwrite the next word
 nxt:    OUT_I 1, 0x01       ; old word: no edge. New word OUT_I 0: edge 3
 park:   JMP   park
@@ -1173,7 +1173,7 @@ async def test_store_cost(dut):
             edges.append(cyc)
         prev = now
     h.check("pin 0 edges seen (4th = the stored word ran)", len(edges), 4)
-    for i, (name, gap) in enumerate([("baseline", 1), ("STORE", 3), ("STORE into next word", 3)]):
+    for i, (name, gap) in enumerate([("baseline", 1), ("STORE", 4), ("STORE into next word", 4)]):
         if i + 1 < len(edges):
             h.check(f"cycles between edges, {name}", edges[i + 1] - edges[i], gap)
     h.summary()

@@ -14,7 +14,7 @@ module program_counter #(
 	input wire [ADDR_W-1:0] jmp_addr, 	// Target for JMP / CALL / taken JMPA / JMPB (muxed by top level)
 	input wire restart,     			// Restart the PC
 	input wire resume,					// Resume the PC from where it left off
-	input wire is_store,				// Is this a STORE instruction (takes 2 cycles because it shares a port with the next fetch cycle)
+	input wire is_store,				// STORE: takes 3 cycles (execute, write, refetch pc_e + 1); see store_wait
 	output reg valid_e,					// Whether the currently executing instruction is not a bubble
 	output reg [ADDR_W-1:0] pc_f,		// Fetch stage PC (for instruction memory read)
 	output reg [ADDR_W-1:0] pc_e,		// Execute stage PC
@@ -29,6 +29,12 @@ module program_counter #(
 
 	wire [ADDR_W-1:0] pc_next_seq = pc_f + 1'b1;
 
+	// STORE write cycle. The memory's write port is registered, so a STORE's write lands in the
+	// cycle after it executes. On the SRAM a port has one address, so that cycle's fetch is lost:
+	// the core waits one more bubble and refetches pc_e + 1 in the third cycle. STORE always
+	// takes 3 cycles (fixed, never data dependent).
+	reg store_wait;
+
 	wire not_taken = (jmp_a || jmp_b) & ~cond_take; // JMPA/JMPB not taken: still costs 2 cycles (refetch pc_e + 1)
 	wire jump_instr = jmp_en || call_en || ret_en || jmp_a || jmp_b; // Any jump class instruction
 
@@ -41,6 +47,7 @@ module program_counter #(
 			ret2 <= {ADDR_W{1'b0}};
 			ret3 <= {ADDR_W{1'b0}};
 			valid_e <= 1'b0;
+			store_wait <= 1'b0;
 			stack_depth <= 3'd0;
 			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
 		end else begin
@@ -48,6 +55,7 @@ module program_counter #(
 				pc_f   <= {START_ADDR[ADDR_W-1:0]};        // On restart, start at line 0
 				pc_e   <= {START_ADDR[ADDR_W-1:0]};        // On restart, start at line 0
 				valid_e <= 1'b0;
+				store_wait <= 1'b0;
 				// Restart = run the program from the top. Clear the return stack and the stall unit
 				// so nothing from the old run leaks in (e.g. a stray RET). Registers and pin states
 				// are kept on purpose (pins don't glitch, registers can carry data across a restart).
@@ -59,6 +67,7 @@ module program_counter #(
 			end else if (resume) begin
 				pc_f <= valid_e ? pc_e : pc_f;
 				valid_e <= 1'b0;
+				store_wait <= 1'b0;   // a STORE's write has landed by now; refetch from pc_f
 			end else if (!waiting) begin
 				if ((jump_instr || is_store) && valid_e) begin // If executing instruction was a jump or a store
 					case ({jmp_en || cond_take, call_en, ret_en})
@@ -86,6 +95,9 @@ module program_counter #(
 						end
 					endcase
 					valid_e <= 1'b0;
+					store_wait <= is_store;
+				end else if (store_wait) begin
+					store_wait <= 1'b0;   // write cycle: the port is busy, so stay in the bubble
 				end else begin
 					pc_e <= pc_f; // Execute stage PC is the previous fetch stage PC
 					pc_f <= pc_next_seq; // Otherwise, go to the next instruction

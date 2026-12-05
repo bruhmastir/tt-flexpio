@@ -21,7 +21,7 @@ localparam [4:0] OP_DELAY  = 5'b01001;
 
 // ---- Miscellaneous (011XX) ----
 localparam [4:0] OP_RATE   = 5'b01100;   // Serial bit period N = {reg[7:5], reg[4:2]} clocks; N = 0 means 65536
-localparam [4:0] OP_STORE  = 5'b01101;	 // STORE Ra, Rh, Rl: mem[Ra] = {Rh, Rl}; takes 2 cycles
+localparam [4:0] OP_STORE  = 5'b01101;	 // STORE Ra, Rh, Rl: mem[Ra] = {Rh, Rl}; takes 3 cycles
 
 // ---- Data movement (1000X) ----
 localparam [4:0] OP_LDI    = 5'b10000;
