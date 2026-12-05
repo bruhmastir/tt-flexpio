@@ -130,8 +130,11 @@ module tt_um_bruhmastir_flexpio (
 	wire [NUM_CORES-1:0] halt_fall_c =  {NUM_CORES{halt_fall}} & sel_q & enabled;
 
 	// One cycle early (sync1 lookahead), registered, per core: the memory read-address mux
+	// The core reads its first address in the cycle HALT falls (program_counter.v), so the port
+	// must be the core's in that cycle, including the first start (HALT falls one cycle later at sync2)
+	wire                 halt_fall_s1 = ui_in_sync2[7] & ~ui_in_sync1[7];
 	wire [NUM_CORES-1:0] halt_next_c = ({NUM_CORES{ui_in_sync1[7]}} & sel_d)
-	                                 | {NUM_CORES{!started && !halt_fall}}
+	                                 | {NUM_CORES{!started && !halt_fall_s1 && !halt_fall}}
 	                                 | ~enabled;
 
 	// Dedicated HALT replica flop for imem_raddr mux (reduces fanout/buffer chain)

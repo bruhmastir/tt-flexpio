@@ -15,7 +15,7 @@ FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm C
 | Instruction memory | 256 x 16-bit words, loaded through the pins |
 | Registers | 8 x 8-bit, `R0` always reads 0 |
 | GPIO | 8 bidirectional pins (`uio[7:0]`), per-pin direction |
-| Control flow | `JMP`, conditional jumps, `CALL`/`RET` with a 4-deep return stack; every jump-type instruction takes exactly 2 cycles (2-stage pipeline) |
+| Control flow | `JMP`, conditional jumps, `CALL`/`RET` with a 4-deep return stack; every jump-type instruction takes exactly 2 cycles (fetch into an instruction register, then execute) |
 | Timing | `DELAY` (1-2048 cycles), `WAIT` for a pin pattern |
 | Serial | Hardware shift in/out of 1-8 bits per instruction, LSB or MSB first, optional SPI clock, bit period 1-65536 clocks |
 | Observability | Debug view on `uo_out`: PC, any register, pin state, status flags |

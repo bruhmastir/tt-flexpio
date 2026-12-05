@@ -51,6 +51,9 @@ module imem #(
 			//  - one port reads the address the other writes in the same cycle: the result is
 			//    undefined, so the new data is forwarded (registered at the edge, muxed at the
 			//    macro output, held while ren = 0). Same timing as the flip-flop build.
+			// A held output always equals the memory: a write (either port) that lands on the
+			// address it shows replaces it. The core prefetches one instruction, and a STORE reads
+			// its next instruction before its own write lands (program_counter.v).
 			// All of this uses only the registered write signals.
 			// ---------------------------------------------------------------------------------
 			reg         we0_q, we1_q;
@@ -73,14 +76,29 @@ module imem #(
 
 			reg         fwd0_q, fwd1_q;   // the output shows forwarded data
 			reg  [15:0] fwd0_data, fwd1_data;
+			reg  [7:0]  ra0_q, ra1_q;     // address the output shows
 			always @(posedge clk) begin
 				if (rd0) begin
+					ra0_q     <= raddr0;
 					fwd0_q    <= we1_q && (waddr1_q == raddr0);   // rd0 needs !we0_q, so no clash here
+					fwd0_data <= wdata1_q;
+				end else if (we0_q && (waddr0_q == ra0_q)) begin   // a write lands on the held address:
+					fwd0_q    <= 1'b1;                            // the output follows it (port 0 wins)
+					fwd0_data <= wdata0_q;
+				end else if (we1_q && (waddr1_q == ra0_q)) begin
+					fwd0_q    <= 1'b1;
 					fwd0_data <= wdata1_q;
 				end
 				if (rd1) begin
+					ra1_q     <= raddr1;
 					fwd1_q    <= we0_q && (waddr0_q == raddr1);
 					fwd1_data <= wdata0_q;
+				end else if (we0_q && (waddr0_q == ra1_q)) begin
+					fwd1_q    <= 1'b1;
+					fwd1_data <= wdata0_q;
+				end else if (we1_q && (waddr1_q == ra1_q)) begin
+					fwd1_q    <= 1'b1;
+					fwd1_data <= wdata1_q;
 				end
 			end
 
@@ -176,25 +194,28 @@ module imem #(
 				.instr1 (rdata1)
 			);
 
-			// Read on the clock edge, forwarding a pending write from either port
+			// Read on the clock edge, forwarding a pending write from either port. A held output
+			// follows a write that lands on its address (as in the SRAM build).
+			reg [ADDR_W-1:0] ra0_q, ra1_q;
+			wire [ADDR_W-1:0] a0 = ren0 ? raddr0 : ra0_q;
+			wire [ADDR_W-1:0] a1 = ren1 ? raddr1 : ra1_q;
 			always @(posedge clk) begin
-				if (ren0) begin
-					if (we0_q && (waddr0_q == raddr0))
-						instr0_r <= wdata0_q;
-					else if (we1_q && (waddr1_q == raddr0))
-						instr0_r <= wdata1_q;
-					else
-						instr0_r <= rdata0;
-				end
+				if (ren0) ra0_q <= raddr0;
+				if (ren1) ra1_q <= raddr1;
 
-				if (ren1) begin
-					if (we0_q && (waddr0_q == raddr1))
-						instr1_r <= wdata0_q;
-					else if (we1_q && (waddr1_q == raddr1))
-						instr1_r <= wdata1_q;
-					else
-						instr1_r <= rdata1;
-				end
+				if (we0_q && (waddr0_q == a0))
+					instr0_r <= wdata0_q;
+				else if (we1_q && (waddr1_q == a0))
+					instr0_r <= wdata1_q;
+				else if (ren0)
+					instr0_r <= rdata0;
+
+				if (we0_q && (waddr0_q == a1))
+					instr1_r <= wdata0_q;
+				else if (we1_q && (waddr1_q == a1))
+					instr1_r <= wdata1_q;
+				else if (ren1)
+					instr1_r <= rdata1;
 			end
 		end
 	endgenerate
