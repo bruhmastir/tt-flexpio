@@ -13,7 +13,7 @@ module pio_core #(
 	input  wire [7:0]        uio_pins,
 	input  wire [7:0]        ui_in_pins,
 
-	// Fetching
+	// Fetching (pc_f: the address the memory reads at the next edge, combinational)
 	output wire [ADDR_W-1:0] pc_f,
 	output wire              imem_ren,
 
@@ -104,9 +104,18 @@ module pio_core #(
 	// =========================================================================
 	// Execution Gating & Datapath Muxes
 	// =========================================================================
+	// Instruction register: the memory output is registered here, so the slow SRAM output only
+	// has to reach these flops, not the decoder, jump unit and next-address logic
+	// (program_counter.v explains the pipeline)
+	wire        ir_load;
+	reg  [15:0] instr_q;
+	always @(posedge clk) begin
+		if (ir_load) instr_q <= instr;
+	end
+
 	// Bubble: decoder sees 16'h0000 (NOP) so nothing has a side effect
 	wire        exec_valid = valid_e && !halt_fall && !halt;
-	wire [15:0] instr_exec = exec_valid ? instr : 16'h0000;
+	wire [15:0] instr_exec = exec_valid ? instr_q : 16'h0000;
 
 	wire        pc_restart = halt_fall && !resume;
 	wire        pc_resume  = halt_fall && resume;
@@ -130,7 +139,7 @@ module pio_core #(
 	wire              wr_en_exec = wr_en && !halt && !serial_stall;
 
 	// IMEM Fetch & Store Outputs
-	assign imem_ren = halt || !(stall || serial_stall);
+	// imem_ren: from the program counter (halt: the top level gives the port to the loader)
 	assign imem_we    = store_we && !halt;
 	assign imem_waddr = rd_data3[ADDR_W-1:0]; // Verify address register for STORE
 	assign imem_wdata = {rd_data1, rd_data2}; // Verify data registers for STORE
@@ -233,7 +242,9 @@ module pio_core #(
 		.cond_take   (cond_take),
 		.jmp_addr    (jmp_addr),
 		.pc_e        (pc_e),
-		.pc_f        (pc_f),
+		.fetch_addr  (pc_f),
+		.fetch_en    (imem_ren),
+		.ir_load     (ir_load),
 		.stack_depth (stack_depth),
 		.clk_counter (), // Unused
 		.restart     (pc_restart),

@@ -8,7 +8,7 @@ FlexPIO is a small programmable I/O processor. Instead of hard-wiring one protoc
 (up to 256 16-bit instructions) that drives and samples its 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
 The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabrication by loading a different program.
 
-**Core.** A 2-stage pipeline (fetch, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
+**Core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
 (`ADD SUB AND OR XOR NOT`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
 `JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. All inputs pass through two-flop synchronisers.
 
