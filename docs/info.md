@@ -4,11 +4,12 @@ This file is used to generate the project datasheet.
 
 ## How it works
 
-FlexPIO is a small programmable I/O processor. Instead of hard-wiring one protocol, it runs a short program
-(up to 256 16-bit instructions) that drives and samples its 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
-The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabrication by loading a different program.
+FlexPIO is a small programmable I/O processor with two cores. Instead of hard-wiring one protocol, each core runs a short program
+(the cores share 512 16-bit words, 256 each by default) that drives and samples the 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
+The same chip can speak UART, SPI, I2C, low-speed USB (transmit) or a custom protocol, chosen after fabrication by loading a different program.
+The cores run side by side (for example a UART receiver and a transmitter at once) and pass bytes to each other through mailboxes.
 
-**Core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
+**Each core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
 (`ADD SUB AND OR XOR NOT`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
 `JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. All inputs pass through two-flop synchronisers.
 
@@ -30,7 +31,7 @@ The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabric
 - While HALT is high, the host writes the program byte by byte through `uio_in`, using a STROBE pin, and can read it back on `uo_out`.
 - While the program runs, `uo_out` shows a selectable debug view: the PC, any register, the pin state, or a status byte.
 
-The full instruction set, encodings and design decisions are in the project repository (`README.md` and `docs/design-notes.md`).
+The full instruction set, with every encoding and cycle count, is in `docs/isa.md` in the project repository; design decisions are in `docs/design-notes.md`.
 An assembler (`test/assembling/assembler.py`) turns assembly with labels into a hex file.
 
 ### Pinout
@@ -55,7 +56,7 @@ Debug view, `ui[5:4]`, for core `ui[3]`:
 | `00` | the PC of the instruction being executed (8 bits) |
 | `01` | register `R[ui[2:0]]` |
 | `10` | the GPIO pins as the core sees them |
-| `11` | `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], 0, 0}` |
+| `11` | status byte, page `ui[2:0]`: page 0 = `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], RECV stall, SEND stall}`; page 1 = `{protection fault, write collision, code page, data page, messages in[1:0], messages out[1:0]}` |
 
 The chip **starts halted after reset**, because the instruction memory powers up with random contents. It stays halted
 until HALT has been raised and lowered once, normally after loading a program. Only core 0 is enabled after reset.
@@ -86,6 +87,8 @@ All of these are in `test/assembling/`, and each has a cocotb test that runs it:
 | `spi_4wire.asm` | SPI mode 0 master, 7.5 MHz: command `9F`, reads 2 bytes | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
 | `spi_read.asm` | 3-wire SPI: one SIO line wired to pins 0 and 2 | 0 SIO out, 1 SCK, 2 SIO in, 3 CS |
 | `i2c_rw.asm` | I2C master, about 375 kHz, with clock stretching: write then read device `0x50` | 0 SDA, 1 SCL (open-drain) |
+| `uart_full_duplex_rx.asm` + `uart_full_duplex_tx.asm` | full-duplex UART bridge on both cores: core 0 receives, hands each byte to core 1 through the mailbox, core 1 transmits | 1 RX (core 0), 4 TX (core 1) |
+| `usb_ls_tx.asm` + `usb_ls_packet.asm` | low-speed USB (1.5 Mbit/s) transmit: core 1 builds a DATA0 packet and its CRC16, core 0 does NRZI, bit stuffing and end of packet | 0 D+, 1 D- |
 
 Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.hex`, then load the hex words as above.
 
@@ -99,7 +102,8 @@ Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.
 
 - The clock is assumed to be 60 MHz. `RATE` values scale with the clock: N = f_clk / bit rate.
 - `IN_S` needs N ≥ 6 (at most 10 MHz at 60 MHz), because the input path lags the pad by 2 cycles. `OUT_S` with a clock needs N ≥ 2.
-- One core does one thing at a time. UART echo does not listen while it transmits, and SPI is half duplex (send, then read).
+- One core does one thing at a time: UART echo does not listen while it transmits, and SPI is half duplex (send, then read). For full duplex, give each direction its own core, as in the UART bridge.
+- USB is transmit only, and the packet content is fixed by the program; a real host also needs the 1.5 kΩ pull-up on D- and a 3.3 V-tolerant connection.
 
 ## External hardware
 

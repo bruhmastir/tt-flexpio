@@ -2125,3 +2125,74 @@ async def test_mailbox_deadlock(dut):
     pads = await record(h, 60)
     h.check("core 1 kept toggling pin 4", int(len(run_lengths(pads, 4)) >= 10), 1)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Low-speed USB transmit (stretch goal), both cores, firmware only. Core 1 builds a DATA0 packet
+# (payload FC FF 48) and computes its CRC16; core 0 does NRZI, bit stuffing and the end of packet on
+# D+ (pin 0) and D- (pin 1) at 40 clocks per bit. The host decodes the pins on its own:
+# every line change must fall on the 40-cycle bit grid, stuffed bits must be 0 after six 1s,
+# the bytes must be SYNC, PID, payload, and a CRC16 that matches the reference (CRC-16/USB),
+# then SE0 for 2 bits, J for 1 bit, and release.
+# --------------------------------------------------------------------------------------------------
+def crc16_usb(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFF
+
+
+@cocotb.test()
+async def test_usb_ls_tx(dut):
+    h = await start(dut)
+    h.check("CRC-16/USB reference (check value)", crc16_usb(b"123456789"), 0xB4C8)
+    await h.set_halt(1)
+    await h.load(assemble_file("usb_ls_tx.asm"))
+    await h.load(assemble_file("usb_ls_packet.asm"), page=1)
+    await h.write_config(0x00, 0x03)          # both cores enabled; all pins stay with core 0
+    await h.run()
+
+    line = []                                 # (D+, D-) per clock
+    for _ in range(8000):
+        await h.clks(1)
+        p = h.pad()
+        line.append(p[7] + p[6])
+        if len(line) > 50 and line[-1] == "zz" and "01" in line:
+            break
+    h.check("D+/D- released after the packet", int(line[-1] == "zz"), 1)
+    start_t = next(i for i, s in enumerate(line) if s == "10")     # first K: SYNC starts
+    h.check("idle J before the packet", int(all(s == "01" for s in line[start_t - 20:start_t])), 1)
+    bad_edges = [t - start_t for t in range(start_t + 1, len(line))
+                 if line[t] != line[t - 1] and (t - start_t) % 40]
+    h.check("every line change on the 40-cycle bit grid", len(bad_edges), 0)
+
+    states = [line[start_t + 40 * k + 20] for k in range((len(line) - start_t) // 40)]
+    bits, prev, ones, stuff_errs, stuffed = [], "01", 0, 0, 0
+    k = 0
+    while k < len(states) and states[k] in ("01", "10"):
+        bit = int(states[k] == prev)
+        prev = states[k]
+        if ones == 6:                         # stuffed bit: must be 0, and is dropped
+            stuff_errs += bit
+            stuffed += 1
+            ones = 0
+        else:
+            bits.append(bit)
+            ones = ones + 1 if bit else 0
+        k += 1
+    eop = states[k:k + 3]
+    h.check("EOP: SE0, SE0, J", int(eop == ["00", "00", "01"]), 1)
+    h.check("stuffed bits are all 0", stuff_errs, 0)
+    h.check("stuffed bits (FC ends with six 1s, FF has eight)", stuffed, 2)
+    h.check("whole bytes", len(bits) % 8, 0)
+    got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, len(bits) - 7, 8)]
+    payload = [0xFC, 0xFF, 0x48]
+    crc = crc16_usb(bytes(payload))
+    want = [0x80, 0xC3] + payload + [crc & 0xFF, crc >> 8]
+    dut._log.info("bytes on the wire: " + " ".join(f"{b:02X}" for b in got))
+    h.check("byte count", len(got), len(want))
+    for i, (g, w) in enumerate(zip(got, want)):
+        h.check(f"byte {i}", g, w)
+    h.summary()

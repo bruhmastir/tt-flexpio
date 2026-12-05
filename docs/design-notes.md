@@ -174,6 +174,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   | **Total** | **15-21** |
 
   At roughly half pace during December exams, that lands around **early to mid January**, leaving about a week of buffer before **18 Jan 2027**. Stretch goals are not in this estimate.
+- **Stretch goal picked early (2026-12-05): (2) low-speed USB TX in firmware**, because UART, SPI and I2C were done and verified a month ahead of the checkpoint, and it needs no RTL change (no timing risk). (1) is already covered by the serial unit for UART/SPI; (3) stays out of reach without new hardware. See "Low-speed USB transmit" below.
 - **Stretch-goal checkpoint: about 2027-01-01.** If UART, SPI and I2C are done and verified by then, pick one stretch goal; otherwise skip stretch goals and polish. Best value first: (1) a hardware shift/serializer unit (speeds up every protocol), (2) low-speed USB TX demo in firmware, (3) Ethernet TX (needs the serializer plus CRC32; unlikely in time).
 
 ## AI-use record (for the write-up)
@@ -232,6 +233,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-05, Claude (user asked for a second version to compare in GDS): wrote variant B on branch `dual-core-dec2` (decode in stage 2, registered control flags in `pio_core.v`); tested both builds and benches, mutation-checked.
   - 2026-12-05, Claude: analysed variant A's GDS reports (top setup paths mapped to RTL with the netlist, low-hold endpoints against setup slack); proposed and wrote the two-step forwarding in `imem.v` and the `tb_imem2p` held-output cases on both branches, field outputs straight from the instruction register in variant B; set density 60 and hold margins 0.05 as the user asked.
   - 2026-12-05, Claude: compared the GDS runs of both variants with the fix; merged variant B into `dual-core` after the user chose it.
+  - 2026-12-05, Claude (user asked for both the docs and a stretch goal): the low-speed USB transmit demo (`usb_ls_tx.asm`, `usb_ls_packet.asm`, `test_usb_ls_tx` with its own NRZI/unstuff decoder and a reference CRC-16/USB; 6 of 6 program mutations caught); wrote `docs/isa.md`; updated README (status, config registers, status pages, examples, hardening table, file list) and `info.md`; read the step 8 GDS result.
   - 2026-12-05, Claude (user asked Claude to plan and build the next step): built step 8 (page write masks, write priority, sticky fault/collision flags and their config registers, status bits) and the deadlock test; mutation-checked; read the step 11 GDS result.
   - 2026-12-05, Claude (user approved the paging draft and asked Claude to build it): wrote step 11 (512x16 macro, pages in `program_counter.v`, `PAGE`, data page, loader page bit, core 1 in page 1, status bits, flow config), moved the tests to page 1, added two paging tests, mutation-checked.
   - 2026-12-05, Claude (user asked for the full-duplex UART demo and a paging draft): wrote `uart_full_duplex.asm` and `test_uart_full_duplex` (found and fixed a receiver re-arming on a slow sender's last data bit in the new program); drafted step 11 (512 words with paging) for review.
@@ -717,6 +719,15 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
   3. Keep the instruction memory size parameterised.
   - Realistic expectation: Ethernet **TX** is plausible with a hardware Manchester serializer plus CRC32. **RX** is hard: recovering the clock from a 20 MHz signal sampled at 60 MHz is about 3× oversampling, which is marginal.
 - **An SRAM macro is not needed now.** If ever, it is more justified for a data buffer than for instructions.
+
+## Low-speed USB transmit (stretch goal, built 2026-12-05)
+
+- **What:** a full low-speed (1.5 Mbit/s) USB packet on D+ (pin 0) and D- (pin 1): SYNC, PID `DATA0`, payload `FC FF 48`, CRC16, EOP. Firmware only, on both cores; no RTL change.
+- **Split:** core 1 (`usb_ls_packet.asm`) computes the CRC16 first, then queues every byte (SYNC as the byte `0x80`) through the mailbox. Core 0 (`usb_ls_tx.asm`) is a generic line coder: NRZI, bit stuffing, EOP. The packet ends when, at a byte boundary, `MBOX IN` shows nothing more from core 1. Because core 1 queues everything before core 0 reaches the first boundary, and the queue refills 1 cycle after each `RECV`, the end test cannot fire early.
+- **Cycle budget:** 40 clocks per bit. Every path between two `OUT_P` is exactly 40 cycles (normal bit, stuffed bit, next byte, EOP), balanced with `DELAY` since jumps always cost 2 cycles. EOP: SE0 for 80 cycles, J for 40, then release.
+- **Tricks forced by the ISA:** no shift-right, so the bit under test is picked by a mask that doubles (`ADD`) and reaches 0 after bit 7 (the byte-done test); the ones counter is a register that doubles on each 1, so "six 1s" is `JMPA BIT1 6`; the CRC runs non-reflected (polynomial 0x8005, shifting left) over the bits in send order, and each inverted CRC byte is bit-reversed so it goes out from bit 15 down, which equals the usual reflected CRC-16/USB sent little-endian.
+- **Test (`test_usb_ls_tx`):** decodes the pins independently: every line change on the 40-cycle grid from the first K, NRZI, stuffed bits must be 0 (exactly 2 in this packet: one at the end of `FC`, one inside `FF`), EOP = SE0, SE0, J, then release, and the bytes equal SYNC, PID, payload and `crc16_usb(payload)` (the reference is itself checked against the standard check value 0xB4C8). Mutations caught: bit period off by one in the normal and next-byte paths, no stuffing, a short EOP, a wrong polynomial, the CRC not inverted.
+- **Limits:** transmit only; the payload is fixed by the program (it could come from the host through a third core or a mailbox protocol). A real bus also needs a device pull-up on D- (1.5 kΩ) and a 3.3 V connection; not tried on hardware.
 
 ## Change log
 

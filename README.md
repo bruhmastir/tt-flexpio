@@ -4,13 +4,14 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs a short program that drives and samples its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> Status (2026-12-02): the core, program loader, debug view and hardware serial unit are done. UART, SPI (4-wire and 3-wire) and I2C example programs each run in a pin-level cocotb test. The design hardens to GDS at 60 MHz, with a slim timing margin (see Hardening). Next: gate-level results, timing work, the write-up.
+> Status (2026-12-05): two cores sharing a 512-word SRAM, with mailboxes, pages and a memory controller, all done. UART, SPI (4-wire and 3-wire), I2C, a full-duplex UART bridge and low-speed USB transmit each run in a pin-level cocotb test, on the RTL and on the gate-level netlist. The design hardens to GDS at 60 MHz with +4.7 ns setup slack at the slow corner (see Hardening). Next: the verification write-up.
 
 ## At a glance
 
 | | |
 |---|---|
 | Process / size | IHP SG13CMOS5L, 8x4 Tiny Tapeout tiles |
+| Cores | 2, each with its own registers, PC, return stack, serial unit; mailboxes between them |
 | Clock | 60 MHz target (`CLOCK_PERIOD` 16.7 ns) |
 | Instruction memory | 512 x 16-bit words (two 256-word pages), loaded through the pins |
 | Registers | 8 x 8-bit, `R0` always reads 0 |
@@ -77,7 +78,7 @@ Pins owned by a halted (or disabled) core are released (high-Z); the other core'
 
 **Reloading one core while the other runs:** `ui_in[6]` = 1 and the core number on `ui_in[2:0]` before HALT rises. Only that core halts. Send every byte as two nibbles on `ui_in[3:0]`, high nibble first, one STROBE toggle each; `uio` is not used, so the running core keeps its pins. Readback steps one byte per two toggles.
 
-**Config registers** (all-core halt, CONFIG = 1 when LOAD rises, same protocol: the address byte is the register, the value is the low byte of the word): `0x00` enabled cores (reset `01`), `0x01` pin owners (bit i = owner of pin i, reset `00`).
+**Config registers** (all-core halt, CONFIG = 1 when LOAD rises, same protocol: the address byte is the register, the value is the low byte of the word): `0x00` enabled cores (reset `01`), `0x01` pin owners (bit i = owner of pin i, reset `00`), `0x02` page write masks (bit 2i + p: core i may `STORE` into page p, reset `0F`), `0x03` write priority (1: core 1 wins a same-address double write, reset `00`), `0x04` sticky memory flags (bit 2i protection fault, 2i + 1 collision of core i; write 1 to clear).
 
 ### Debug view (`ui_in[5:4]` while running, core `ui_in[3]`)
 
@@ -86,11 +87,11 @@ Pins owned by a halted (or disabled) core are released (high-Z); the other core'
 | `00` | the PC of the instruction being executed (8 bits) |
 | `01` | register `R[ui_in[2:0]]` |
 | `10` | `uio` pins as the core sees them |
-| `11` | `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], 0, 0}` |
+| `11` | status, page `ui_in[2:0]`: page 0 = `{DELAY stall, WAIT stall, serial busy, stack depth[2:0], RECV stall, SEND stall}`; page 1 = `{protection fault, collision, code page, data page, messages in[1:0], messages out[1:0]}` |
 
 ## Instruction set
 
-16-bit instructions, opcode in `[15:11]`. Register fields: `[10:8]` destination / address register, `[7:5]` reg1, `[4:2]` reg2. Unassigned opcodes are NOPs.
+The complete reference, with every encoding, cycle count and the assembler syntax, is [`docs/isa.md`](docs/isa.md). Summary: 16-bit instructions, opcode in `[15:11]`. Register fields: `[10:8]` destination / address register, `[7:5]` reg1, `[4:2]` reg2. Unassigned opcodes are NOPs.
 
 | Group | Instruction | Opcode | Does |
 |---|---|---|---|
@@ -152,6 +153,8 @@ More examples, each run by a cocotb test:
 | [`spi_4wire.asm`](test/assembling/spi_4wire.asm) | SPI mode 0 master, 7.5 MHz: command, then 2 reply bytes | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
 | [`spi_read.asm`](test/assembling/spi_read.asm) | 3-wire SPI (one SIO line wired to pins 0 and 2) | 0 SIO out, 1 SCK, 2 SIO in, 3 CS |
 | [`i2c_rw.asm`](test/assembling/i2c_rw.asm) | I2C master in firmware, about 375 kHz, open-drain, clock stretching | 0 SDA, 1 SCL |
+| [`uart_full_duplex_rx.asm`](test/assembling/uart_full_duplex_rx.asm) + [`_tx.asm`](test/assembling/uart_full_duplex_tx.asm) | full-duplex UART bridge: core 0 receives and hands each byte to core 1 through the mailbox; core 1 transmits | 1 RX, 4 TX |
+| [`usb_ls_tx.asm`](test/assembling/usb_ls_tx.asm) + [`usb_ls_packet.asm`](test/assembling/usb_ls_packet.asm) | low-speed USB transmit, 1.5 Mbit/s (40 clocks per bit): core 1 builds a DATA0 packet and computes its CRC16 in firmware; core 0 does NRZI, bit stuffing and end of packet | 0 D+, 1 D- |
 
 I2C needs no I2C hardware: `OUT_P R0, Rlow, Z` pulls the pins in `Rlow` low and releases the rest, which gives open-drain lines, and `WAIT` on SCL handles clock stretching.
 
@@ -168,7 +171,7 @@ Each test loads its program, drives the chip and checks results **only through t
 | `test/loader` | load, readback, non-zero start address, RESUME continue vs restart (24 checks) |
 | `test/debug` | every ALU result through the register view, PC, stack depth inside nested `CALL`s, pin view (29 checks) |
 | `test/serial` | `OUT_S` / `IN_S` LSB and MSB first, 5- and 8-bit transfers, SPI clock, `RATE` N = 0 (65536 clocks) with a halt mid-bit (35 checks) |
-| `test/test.py` (cocotb, 34 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), `STORE` (code built in empty memory and called, first and last address, 3-cycle cost, a store into the next word, never writing while halted), pin owners (`PINOWN`: a core's `OUT_P`, `ZERO` mode and serial unit leave pins it gave away untouched; handing back restores control), start-up (after reset the cores stay held until the first HALT pulse), config registers (enabled-cores mask, host-set pin owners, write and readback), two cores (both cycle-exact at once, halting one leaves the other untouched and releases only its pins, debug core select, `PINOWN` between running cores, reloading either core by nibbles while the other runs), mailboxes (queue order, a message of 0, `SEND`/`RECV` stalls and their status bits, `MBOX` bitmaps, invalid core numbers as NOPs, a waiting `RECV` completing exactly 1 cycle after the `SEND`, restart clearing and resume keeping the queues, a full-duplex UART bridge: core 0 receives and hands each byte to core 1, which transmits, with bytes arriving back to back at ±2 %), pages (`PAGE CODE` only moves the next taken jump, `CALL`/`RET` across pages both ways, `STORE` into the other page, wrap inside a page, loading and reading back either page, halt and resume at every point of a page-crossing loop, restart into each core's own page), the memory controller (a `STORE` outside the core's page write mask dropped with a sticky fault bit, a same-cycle double write won by the configured core with collision bits, clearing the flags), a mailbox deadlock recovered by halting and reloading one core, plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
+| `test/test.py` (cocotb, 35 tests) | the loader, debug, halt and serial checks above, the pipeline (every jump-type instruction costs exactly 2 cycles, taken or not; halting in a bubble never repeats an instruction), the full 256-word memory (load and readback, jumps and calls above 127, PC wrap), `STORE` (code built in empty memory and called, first and last address, 3-cycle cost, a store into the next word, never writing while halted), pin owners (`PINOWN`: a core's `OUT_P`, `ZERO` mode and serial unit leave pins it gave away untouched; handing back restores control), start-up (after reset the cores stay held until the first HALT pulse), config registers (enabled-cores mask, host-set pin owners, write and readback), two cores (both cycle-exact at once, halting one leaves the other untouched and releases only its pins, debug core select, `PINOWN` between running cores, reloading either core by nibbles while the other runs), mailboxes (queue order, a message of 0, `SEND`/`RECV` stalls and their status bits, `MBOX` bitmaps, invalid core numbers as NOPs, a waiting `RECV` completing exactly 1 cycle after the `SEND`, restart clearing and resume keeping the queues, a full-duplex UART bridge: core 0 receives and hands each byte to core 1, which transmits, with bytes arriving back to back at ±2 %), pages (`PAGE CODE` only moves the next taken jump, `CALL`/`RET` across pages both ways, `STORE` into the other page, wrap inside a page, loading and reading back either page, halt and resume at every point of a page-crossing loop, restart into each core's own page), the memory controller (a `STORE` outside the core's page write mask dropped with a sticky fault bit, a same-cycle double write won by the configured core with collision bits, clearing the flags), a mailbox deadlock recovered by halting and reloading one core, low-speed USB transmit (the host decodes NRZI and bit stuffing itself, checks every edge is on the 40-cycle grid, the stuffed bits, the end of packet, and the CRC16 against a reference CRC-16/USB), plus one test per example program. The host models the other device: a UART receiver checking every edge to within 2 % of a bit; a UART sender at ±2 % baud error; SPI slaves (4-wire and 3-wire); an I2C bus with pull-ups and a slave that stretches the clock, checking ACK/NACK, START/STOP, open-drain, and fast-mode SCL timing. Tiny Tapeout's CI runs them on the RTL and on the gate-level netlist |
 
 Each test was also run against deliberately broken copies of the design to confirm that it fails when it should.
 
@@ -188,17 +191,22 @@ The GitHub Actions `gds` workflow builds the chip on every push.
 | Run | Clock | Utilisation | Worst setup slack (slow corner) | Result |
 |---|---|---|---|---|
 | 1, before the serial unit | 20 ns (50 MHz) | 21 % | 1.18 ns | passed; showed the output-pin paths would fail at 60 MHz, so `uo_out` was registered |
-| 2, with the serial unit | 16.7 ns (60 MHz) | 22 % | **0.56 ns** | passed: DRC 0, LVS match, 0 setup/hold violations, 16.4 mW |
+| 2, with the serial unit | 16.7 ns (60 MHz) | 22 % | 0.56 ns | passed: DRC 0, LVS match, 0 setup/hold violations, 16.4 mW |
+| 3, two cores, 256x16 SRAM macro, forwarding fix | 16.7 ns | — | 5.25 ns | passed with precheck |
+| 4, mailboxes (`b92040f`) | 16.7 ns | 13.3 % | 5.23 ns | passed, 4.7 mW |
+| 5, 512x16 macro and pages (`7621ca6`) | 16.7 ns | 16.1 % | 5.19 ns | passed, LVS and KLayout DRC clean, 5.0 mW |
+| 6, memory controller (`8fb4762`) | 16.7 ns | 16.2 % | **4.72 ns** | passed: GDS, precheck, gate-level tests, viewer; hold +0.054 ns, 5.2 mW |
 
-The margin at the slow corner (1.08 V, 125 °C) is only about 3 % of the clock period, so timing work is ongoing (registered GPIO outputs, a dedicated HALT fetch flop). Every RTL change is re-checked with a GDS run.
+Slack is measured at the slow corner (1.08 V, 125 °C). The jump from 0.56 ns came from replacing the flop memory with an SRAM macro and moving the memory write decode out of the critical path (details in `docs/design-notes.md`). Every RTL change is re-checked with a GDS run.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/` | RTL: `project.v` (top level), `program_counter.v`, `instruction_memory.v`, `instruction_decoder.v`, `register_file.v`, `alu.v`, `jump_unit.v`, `pin_driver.v`, `loader.v`, `stall_unit.v`, `serial_unit.v`, `flexpio_isa.vh` (opcodes) |
+| `src/` | RTL: `project.v` (top level: cores, loader, config, debug view), `pio_core.v` (one core), `program_counter.v`, `instruction_decoder.v`, `register_file.v`, `alu.v`, `jump_unit.v`, `stall_unit.v`, `serial_unit.v`, `pin_driver.v`, `imem.v` (2-port memory: SRAM macro or flops, write priority), `mailbox.v`, `config_regs.v`, `loader.v`, `flexpio_isa.vh` (opcodes), the SRAM macro stub |
 | `test/` | pin-level testbenches, shared host tasks (`test/common/`), `run.sh`, cocotb tests (`test.py`) |
-| `test/assembling/` | assembler, its self-check, example programs (UART, SPI, I2C) |
+| `test/assembling/` | assembler, its self-check, example programs (UART, SPI, I2C, UART bridge, USB) |
+| `docs/isa.md` | instruction set reference |
 | `docs/design-notes.md` | design decisions, specs, hardening results, plan, and the record of AI use |
 | `info.yaml`, `src/config.json` | Tiny Tapeout project and flow configuration |
 
