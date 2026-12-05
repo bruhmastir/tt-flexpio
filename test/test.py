@@ -176,13 +176,15 @@ class Host:
             for w in prog:
                 self.check(f"readback @{addr:02x}", await self.read_word(), w, 16)
 
-    async def write_config(self, reg, value):
-        """Halted: write config register `reg` (value = low byte), then read it back and check."""
+    async def write_config(self, reg, value, expect=None):
+        """Halted: write config register `reg` (value = low byte), then read it back and check it
+        equals `expect` (default: the value; 0x04, the sticky flags, is write-1-to-clear)."""
         await self.set_load(1, config=1)
         await self.send_byte(reg)
         await self.send_word(value & 0xFF)
         await self.set_load(0)
-        self.check(f"config readback @{reg:02x}", await self.read_word(), value & 0xFF, 16)
+        exp = (value if expect is None else expect) & 0xFF
+        self.check(f"config readback @{reg:02x}", await self.read_word(), exp, 16)
 
     async def read_config(self, reg):
         """Halted: read config register `reg` (shown as {00, value})."""
@@ -1339,12 +1341,15 @@ async def test_config(dut):
     await h.set_halt(1)
     h.check("reset: enabled mask", await h.read_config(0x00), 0x0001, 16)
     h.check("reset: pin owners", await h.read_config(0x01), 0x0000, 16)
-    h.check("unknown register reads 0", await h.read_config(0x02), 0x0000, 16)
+    h.check("reset: write masks (all pages)", await h.read_config(0x02), 0x000F, 16)
+    h.check("reset: priority (port 0)", await h.read_config(0x03), 0x0000, 16)
+    h.check("reset: memory flags", await h.read_config(0x04), 0x0000, 16)
+    h.check("unknown register reads 0", await h.read_config(0x05), 0x0000, 16)
 
     # A config write must not touch memory, and an unknown register changes nothing
     await h.load(assemble(ASM_CONFIG))
     await h.set_load(1, config=1)
-    await h.send_byte(0x03)              # unknown register
+    await h.send_byte(0x05)              # unknown register
     await h.send_word(0x00AA)
     await h.set_load(0)
     h.check("unknown register ignored: enabled", await h.read_config(0x00), 0x0001, 16)
@@ -1353,7 +1358,7 @@ async def test_config(dut):
 
     # Owners: pins 1 and 0 to core 1 (absent), so core 0's OUT_I 1, 0xFF drives only pins 7-2
     await h.write_config(0x01, 0x03)
-    h.check("unknown register still reads 0", await h.read_config(0x02), 0x0000, 16)
+    h.check("unknown register still reads 0", await h.read_config(0x05), 0x0000, 16)
     await h.run()
     await h.wait_for(lambda: h.pad_bit(7) == "1", 100, "pin 7 high")
     h.check_pad("owners 0x03: core 0 drives only its pins", "111111zz")
@@ -2006,4 +2011,117 @@ async def test_paging_resume(dut):
     await h.clks(20)
     h.check("core 1: restart ran page 1 @00 again", await view_core(h, 1, V_REG, 3), 0x01)
     h.check("core 1: no decoy", await view_core(h, 1, V_REG, 7), 0x00)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Memory controller (step 8). Config 0x02 = page write masks (bit 2i + p: core i may STORE into
+# page p), 0x03 = priority (1: core 1's port wins a same-address double write), 0x04 = sticky flags
+# ([2i] fault, [2i+1] collision of core i; write 1 to clear). Status page 1: [7] fault, [6] collision.
+# --------------------------------------------------------------------------------------------------
+ASM_MC_PROT0 = """
+        LDI   R1, 0x60
+        LDI   R2, 0xC0
+        LDI   R3, 0xDE
+        PAGE  DATA, 1
+        STORE R1, R2, R3      ; page 1: not allowed for core 0, dropped, fault
+        LDI   R7, 0x77        ; carries on (a dropped STORE still takes its 3 cycles, never stalls)
+        PAGE  DATA, 0
+        STORE R1, R2, R3      ; page 0: allowed
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_mem_protect(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_MC_PROT0))
+    await h.load([0x1111], addr=0x60, page=1)
+    h.check("reset: masks allow everything", (await h.read_config(0x02)) & 0xFF, 0x0F)
+    await h.write_config(0x02, 0x09)          # core 0: page 0 only; core 1: page 1 only
+    await h.run()
+    await h.clks(60)
+    h.check("R7: core 0 ran on past the dropped STORE", await view_core(h, 0, V_REG, 7), 0x77)
+    h.check("status page 1: fault set, no collision", await view_core(h, 0, V_STATUS, 1) & 0xC0, 0x80)
+    await h.set_halt(1)
+    h.check("config 0x04: core 0 fault", (await h.read_config(0x04)) & 0xFF, 0x01)
+    await h.set_load(1, page=1)
+    await h.send_byte(0x60)
+    await h.set_load(0)
+    h.check("page 1 @60 unchanged (STORE dropped)", await h.read_word(), 0x1111, 16)
+    await h.set_load(1, page=0)
+    await h.send_byte(0x60)
+    await h.set_load(0)
+    h.check("page 0 @60 written (allowed)", await h.read_word(), 0xC0DE, 16)
+    await h.write_config(0x04, 0x01, expect=0x00)   # clear the fault: reads back 0
+    await h.run(V_STATUS, 1, resume=1)              # resume: core 0 stays parked, no new fault
+    await h.clks(20)
+    h.check("cleared: status page 1 bit 7 = 0", h.uo() & 0x80, 0x00)
+    h.summary()
+
+
+# Both cores STORE the same address (page 1 @70) in the same cycle: they start on the same HALT fall
+# and run the same number of instructions before it. The priority setting picks the word that lands;
+# both cores' collision bits are set either way.
+ASM_MC_COLL0 = """
+        LDI   R1, 0x70
+        LDI   R2, 0xAA
+        LDI   R3, 0x00
+        PAGE  DATA, 1
+        STORE R1, R2, R3
+park:   JMP   park
+"""
+ASM_MC_COLL1 = """
+        LDI   R1, 0x70
+        LDI   R2, 0xBB
+        LDI   R3, 0x11
+        NOP
+        STORE R1, R2, R3
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_mem_collision(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_MC_COLL0))
+    await h.load(assemble(ASM_MC_COLL1), page=1)
+    await h.write_config(0x00, 0x03)
+    for prio, word in ((0, 0xAA00), (1, 0xBB11)):
+        await h.write_config(0x03, prio)
+        await h.write_config(0x04, 0x0F, expect=0x00)   # clear the flags
+        await h.run(resume=0)
+        await h.clks(40)
+        h.check(f"prio {prio}: core 0 status: collision", await view_core(h, 0, V_STATUS, 1) & 0xC0, 0x40)
+        h.check(f"prio {prio}: core 1 status: collision", await view_core(h, 1, V_STATUS, 1) & 0xC0, 0x40)
+        await h.set_halt(1)
+        h.check(f"prio {prio}: config 0x04 = both collision bits", (await h.read_config(0x04)) & 0xFF, 0x0A)
+        await h.set_load(1, page=1)
+        await h.send_byte(0x70)
+        await h.set_load(0)
+        h.check(f"prio {prio}: the winner's word landed", await h.read_word(), word, 16)
+    h.summary()
+
+
+# Deadlock (step 7 test list): core 0 waits in RECV for a message core 1 never sends. The status
+# bit shows it; a one-core halt and reload of core 0 recovers while core 1 keeps running.
+@cocotb.test()
+async def test_mailbox_deadlock(dut):
+    h = await start(dut)
+    await run_two(h, "RECV R1, 1\nLDI R4, 0x99\npark: JMP park",
+                  "LDI R2, 0x10\nloop: OUT_P R2, R2\nOUT_P R0, R2\nJMP loop")
+    await h.clks(50)
+    h.check("core 0 stuck: status page 0 RECV bit", await view_core(h, 0, V_STATUS, 0) & 0x03, 0x02)
+    h.check("core 0 never got past RECV", await view_core(h, 0, V_REG, 4), 0x00)
+    await h.set_halt(1, core=0)
+    await h.load(assemble("LDI R4, 0x44\npark: JMP park"))
+    h.set_resume(0)
+    await h.set_halt(0)
+    await h.clks(20)
+    h.check("core 0 recovered: new program ran", await view_core(h, 0, V_REG, 4), 0x44)
+    h.check("core 0 no longer stalled", await view_core(h, 0, V_STATUS, 0) & 0x03, 0x00)
+    pads = await record(h, 60)
+    h.check("core 1 kept toggling pin 4", int(len(run_lengths(pads, 4)) >= 10), 1)
     h.summary()

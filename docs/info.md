@@ -69,7 +69,7 @@ until HALT has been raised and lowered once, normally after loading a program. O
 3. Optional check: set LOAD = 0. The read pointer returns to the start address. `uo[7:0]` shows one byte, and each STROBE toggle steps to the next. Compare them with what you sent.
 4. Set RESUME (`ui[3]`) = 0, then HALT = 0. The program starts at address 0.
 
-**Second core.** Load core 1's program at address 0 of page 1 (`ui[0]` = 1 when LOAD rises) the same way. Then write the config registers: halted, `ui[4]` = 1 when LOAD rises, send the register number as the address byte and the value as the low byte of a word. Register `0x00` = enabled cores (`03` for both), `0x01` = pin owners (bit i = 1 gives pin i to core 1).
+**Second core.** Load core 1's program at address 0 of page 1 (`ui[0]` = 1 when LOAD rises) the same way. Then write the config registers: halted, `ui[4]` = 1 when LOAD rises, send the register number as the address byte and the value as the low byte of a word. Register `0x00` = enabled cores (`03` for both), `0x01` = pin owners (bit i = 1 gives pin i to core 1), `0x02` = page write masks (bit 2i + p lets core i `STORE` into page p; reset `0F`), `0x03` = write priority (1: core 1 wins a same-address double write), `0x04` = sticky memory flags (bit 2i protection fault, 2i + 1 collision of core i; write 1 to clear). A blocked `STORE` is dropped without stalling; status page 1 bits 7/6 show the flags.
 
 **Reloading one core while the other runs.** Set `ui[6]` = 1 and the core number on `ui[2:0]`, then HALT = 1: only that core stops, and its pins are released. Send each byte as two nibbles on `ui[3:0]` (high nibble first, one STROBE toggle each); `uio` is not used. Readback steps one byte every two toggles.
 

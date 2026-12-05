@@ -122,6 +122,10 @@ module tt_um_bruhmastir_flexpio (
 	wire [7:0]           cfg_owners;
 	wire                 cfg_owner_we;
 	wire [7:0]           cfg_rdata;
+	wire [2*NUM_CORES-1:0] cfg_wmask;     // step 8: page write masks
+	wire                   cfg_prio1;     // step 8: port 1 wins a double write
+	wire [2*NUM_CORES-1:0] mflags;        // step 8: sticky [2i] fault, [2i+1] collision
+	wire                   mem_collide;
 
 	// Startup HALT gating
 	reg started;
@@ -325,7 +329,18 @@ module tt_um_bruhmastir_flexpio (
 	wire [MEM_AW-1:0] ld_waddr = {ld_page, load_waddr};
 	assign imem_raddr0 = halt_imem_q[0] ? ld_raddr : core_pc_f[0];
 	assign imem_ren0   = halt_c[0]      ? 1'b1       : core_imem_ren[0];
-	assign imem_we0    = halt_c[0]      ? (mem_load_we && ld_port[0]) : core_imem_we[0];
+	// Memory controller (step 8): a core's STORE only writes a page its mask allows (the page is
+	// the address's top bit, from the core's data-page flop); otherwise it is dropped and sets the
+	// core's sticky fault bit. The loader ignores the masks. No case stalls a core.
+	wire [NUM_CORES-1:0] st_ok, fault_set;
+	generate
+		for (i = 0; i < NUM_CORES; i = i + 1) begin : gen_wprot
+			assign st_ok[i]     = cfg_wmask[2*i + core_imem_waddr[i][MEM_AW-1]];
+			assign fault_set[i] = core_imem_we[i] && !halt_c[i] && !st_ok[i];
+		end
+	endgenerate
+
+	assign imem_we0    = halt_c[0]      ? (mem_load_we && ld_port[0]) : (core_imem_we[0] && st_ok[0]);
 	assign imem_waddr0 = halt_c[0]      ? ld_waddr : core_imem_waddr[0];
 	assign imem_wdata0 = halt_c[0]      ? load_wdata : core_imem_wdata[0];
 
@@ -338,7 +353,7 @@ module tt_um_bruhmastir_flexpio (
 		if (NUM_CORES == 2) begin : gen_port1
 			assign imem_raddr1 = halt_imem_q[1] ? ld_raddr : core_pc_f[1];
 			assign imem_ren1   = halt_c[1]      ? 1'b1       : core_imem_ren[1];
-			assign imem_we1    = halt_c[1]      ? (mem_load_we && ld_port[1]) : core_imem_we[1];
+			assign imem_we1    = halt_c[1]      ? (mem_load_we && ld_port[1]) : (core_imem_we[1] && st_ok[1]);
 			assign imem_waddr1 = halt_c[1]      ? ld_waddr : core_imem_waddr[1];
 			assign imem_wdata1 = halt_c[1]      ? load_wdata : core_imem_wdata[1];
 			assign instr_ld    = ld_port[1] ? instr1 : instr0;
@@ -370,7 +385,9 @@ module tt_um_bruhmastir_flexpio (
 		.we1    (imem_we1),
 		.waddr1 (imem_waddr1),
 		.wdata1 (imem_wdata1),
-		.instr1 (instr1)
+		.instr1 (instr1),
+		.prio1   (cfg_prio1),
+		.collide (mem_collide)
 	);
 
 	// =========================================================================
@@ -497,7 +514,12 @@ module tt_um_bruhmastir_flexpio (
 		.enabled  (enabled),
 		.owners   (cfg_owners),
 		.owner_we (cfg_owner_we),
-		.rdata    (cfg_rdata)
+		.rdata    (cfg_rdata),
+		.wmask    (cfg_wmask),
+		.prio1    (cfg_prio1),
+		.fault_set(fault_set),
+		.coll_set ({NUM_CORES{mem_collide}}),   // a double write involves both ports
+		.mflags   (mflags)
 	);
 	// =========================================================================
 	// Debug View Mux: core `ui[3]` (debug core select, while running)
@@ -507,7 +529,7 @@ module tt_um_bruhmastir_flexpio (
 	                    || core_recv_stall[dbg_c] || core_send_stall[dbg_c];
 	// Status view pages, picked by ui[2:0] (the register number is unused in this view):
 	//   page 0: delay, wait, serial busy, return-stack depth, stalled on RECV, stalled on SEND
-	//   page 1: [7:6] memory faults (step 8, 0 for now), [5] code page of the PC shown, [4] data page,
+	//   page 1: [7] protection fault, [6] write collision (sticky, step 8), [5] code page of the PC shown, [4] data page,
 	//           [3:2] messages waiting from the other core, [1:0] messages in my queue to it
 	//   pages 2-7: 0
 	reg  [7:0] core_status_view;
@@ -515,7 +537,7 @@ module tt_um_bruhmastir_flexpio (
 		case (dbg_reg)
 			3'd0:    core_status_view = {core_delay_stall[dbg_c], core_wait_stall[dbg_c], core_busy[dbg_c],
 			                             core_stack_depth[dbg_c], core_recv_stall[dbg_c], core_send_stall[dbg_c]};
-			3'd1:    core_status_view = {2'b00, core_page_e[dbg_c], core_dpage[dbg_c],
+			3'd1:    core_status_view = {mflags[2*dbg_c], mflags[2*dbg_c + 1], core_page_e[dbg_c], core_dpage[dbg_c],
 			                             mb_in_cnt[dbg_c*2 +: 2], mb_out_cnt[dbg_c*2 +: 2]};
 			default: core_status_view = 8'h00;
 		endcase
