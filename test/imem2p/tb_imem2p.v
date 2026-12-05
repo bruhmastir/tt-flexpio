@@ -17,6 +17,8 @@ module tb_imem2p;
 	reg  [ADDR_W-1:0] raddr0 = 0, raddr1 = 0, waddr0 = 0, waddr1 = 0;
 	reg  [15:0]       wdata0 = 0, wdata1 = 0;
 	wire [15:0]       instr0, instr1;
+	reg               prio1 = 0;
+	wire              collide;
 	integer           errors = 0;
 
 	always #5 clk = ~clk;
@@ -24,7 +26,8 @@ module tb_imem2p;
 	imem #(.ADDR_W(ADDR_W), .USE_SRAM(USE_SRAM)) dut (
 		.clk(clk),
 		.ren0(ren0), .raddr0(raddr0), .we0(we0), .waddr0(waddr0), .wdata0(wdata0), .instr0(instr0),
-		.ren1(ren1), .raddr1(raddr1), .we1(we1), .waddr1(waddr1), .wdata1(wdata1), .instr1(instr1)
+		.ren1(ren1), .raddr1(raddr1), .we1(we1), .waddr1(waddr1), .wdata1(wdata1), .instr1(instr1),
+		.prio1(prio1), .collide(collide)
 	);
 
 	task check(input [15:0] got, input [15:0] exp, input [8*40-1:0] what);
@@ -195,6 +198,42 @@ module tb_imem2p;
 			@(negedge clk); check(instr0, 16'h7474, "sram: unrelated write keeps held 0");
 			check(instr1, 16'h7272, "sram: unrelated write keeps held 1");
 			@(negedge clk); check(instr0, 16'h7474, "sram: held 0 still kept");
+		end
+		// g) Write priority (step 8), both builds. Both outputs hold address 0x70; both ports write it
+		//    in one cycle: the winner's word lands in the array and on both held outputs, collide
+		//    pulses in the landing cycle. Then the same with the other priority.
+		begin : prio_cases
+			integer k;
+			for (k = 0; k < 2; k = k + 1) begin
+				@(negedge clk);
+				prio1 = k;
+				ren0 = 1; ren1 = 1; raddr0 = 8'h70; raddr1 = 8'h70;
+				@(negedge clk);
+				ren0 = 0; ren1 = 0;
+				check({15'd0, collide}, 16'd0, "no collide before");
+				we0 = 1; waddr0 = 8'h70; wdata0 = 16'hA000 + k;
+				we1 = 1; waddr1 = 8'h70; wdata1 = 16'hB000 + k;
+				@(negedge clk);
+				we0 = 0; we1 = 0;
+				check({15'd0, collide}, 16'd1, "collide in the landing cycle");
+				@(negedge clk);
+				check({15'd0, collide}, 16'd0, "collide is a pulse");
+				check(instr0, k ? 16'hB001 : 16'hA000, "held 0 follows the winner");
+				check(instr1, k ? 16'hB001 : 16'hA000, "held 1 follows the winner");
+				ren0 = 1; ren1 = 1;
+				@(negedge clk);
+				ren0 = 0; ren1 = 0;
+				check(instr0, k ? 16'hB001 : 16'hA000, "array holds the winner (rd 0)");
+				check(instr1, k ? 16'hB001 : 16'hA000, "array holds the winner (rd 1)");
+			end
+			// a different-address double write is no collision
+			@(negedge clk);
+			we0 = 1; waddr0 = 8'h71; wdata0 = 16'h7171;
+			we1 = 1; waddr1 = 8'h72; wdata1 = 16'h7272;
+			@(negedge clk);
+			we0 = 0; we1 = 0;
+			check({15'd0, collide}, 16'd0, "different addresses: no collide");
+			prio1 = 0;
 		end
 		if (errors == 0) $display("ALL PASS");
 		else             $display("%0d FAILURES", errors);

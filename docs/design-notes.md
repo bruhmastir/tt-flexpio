@@ -232,6 +232,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-05, Claude (user asked for a second version to compare in GDS): wrote variant B on branch `dual-core-dec2` (decode in stage 2, registered control flags in `pio_core.v`); tested both builds and benches, mutation-checked.
   - 2026-12-05, Claude: analysed variant A's GDS reports (top setup paths mapped to RTL with the netlist, low-hold endpoints against setup slack); proposed and wrote the two-step forwarding in `imem.v` and the `tb_imem2p` held-output cases on both branches, field outputs straight from the instruction register in variant B; set density 60 and hold margins 0.05 as the user asked.
   - 2026-12-05, Claude: compared the GDS runs of both variants with the fix; merged variant B into `dual-core` after the user chose it.
+  - 2026-12-05, Claude (user asked Claude to plan and build the next step): built step 8 (page write masks, write priority, sticky fault/collision flags and their config registers, status bits) and the deadlock test; mutation-checked; read the step 11 GDS result.
   - 2026-12-05, Claude (user approved the paging draft and asked Claude to build it): wrote step 11 (512x16 macro, pages in `program_counter.v`, `PAGE`, data page, loader page bit, core 1 in page 1, status bits, flow config), moved the tests to page 1, added two paging tests, mutation-checked.
   - 2026-12-05, Claude (user asked for the full-duplex UART demo and a paging draft): wrote `uart_full_duplex.asm` and `test_uart_full_duplex` (found and fixed a receiver re-arming on a slow sender's last data bit in the new program); drafted step 11 (512 words with paging) for review.
   - 2026-12-05, Claude (user asked Claude to build the mailboxes during deadlines): wrote step 7 parts 1-3 to the agreed design (`mailbox.v`, decoder, core and top-level wiring, status pages, assembler `SEND`/`RECV`/`MBOX`), the `test/mbox` bench and three cocotb tests; mutation-checked; updated README and `info.md`.
@@ -638,6 +639,12 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
      - a full-duplex UART demo: core 0 receives, core 1 transmits, connected by a mailbox.
 8. **Memory controller.**
    - Tests: a `STORE` outside the range is dropped and sets the fault bit; read-during-write bypass; same-cycle double write with each priority setting and the collision bit.
+   - **As built (Claude, 2026-12-05, after step 11; ranges replaced by page write masks as the user approved):**
+     - Config `0x02` page write masks (bit 2i + p: core i may `STORE` into page p; **reset `0F`**, everything allowed as before, so the host opts in to protection), `0x03` priority (bit 0 = 1: port 1 wins a same-address double write; reset 0 = port 0 as before), `0x04` sticky flags ([2i] fault, [2i+1] collision of core i; write 1 to clear, a set in the same cycle wins).
+     - `project.v`: `st_ok[i]` = the mask bit for the `STORE`'s page (its top address bit, from the core's data-page flop, so no register-file path); a `STORE` outside it is dropped and sets the fault flag. The loader ignores the masks. Nothing stalls: a dropped `STORE` still takes its 3 cycles.
+     - `imem.v` (both builds): `clash` from the registered write signals; `we0_ok`/`we1_ok` drop the loser chosen by `prio1`; held outputs follow the winner on a clash (SRAM: `fsrc` picks `prio1` when both ports hit). `collide` pulses in the landing cycle and sets both cores' collision flags.
+     - Status page 1: bit 7 fault, bit 6 collision of the core shown.
+     - Tests: `test_mem_protect` (dropped `STORE`, fault bit and config readback, the other page written, clear), `test_mem_collision` (both cores `STORE` page 1 @70 in the same cycle under each priority: winner's word, both collision bits), `test_config` reset values, `tb_imem2p` priority cases on both builds; also `test_mailbox_deadlock` from the step 7 list. 34/34 on both builds; 12 of 12 mutations caught.
 9. **Swap in the SRAM macro** (if Tiny Tapeout allows it), gate-level simulation with the PDK model, then GDS and timing.
    - If timing or area fails: fall back to `USE_SRAM = 0` with `ADDR_W` 7, or submit v1.
    - Remove the step 4b write registers in the SRAM build: the macro captures `we`/`addr`/`din` on the clock edge itself, so keeping them would delay writes by 2 cycles.
@@ -694,7 +701,7 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
      - Loader page `ld_page` latched from `ui[0]` at the LOAD rise. Core i starts at address 0 of page i. Status page 1 bit 5 = code page of the PC shown, bit 4 = data page.
      - **Host rule found while testing:** the status view (`ui[5:4]` = 11) leaves `ui[5]` (LOAD while halted) high, so a following LOAD never rises and the page/CONFIG are not latched. The test helper `set_load` now drops `ui[5]` first; `info.md` says so.
      - Tests: core 1 programs moved from `.org 0x80` to page 1 (the UART bridge split into `uart_full_duplex_rx.asm`/`_tx.asm`); new `test_paging` and `test_paging_resume`. 31/31 cocotb on both builds, all benches. Mutations: 13 of 15 caught, 2 equivalent (removed from the RTL as above).
-     - Not checked locally: synthesis and timing (the GDS run checks them), the stripe placement on the 512x16 macro.
+     - **GDS (`7621ca6`, run 47544759397):** GDS, gate-level test and viewer pass; slow-corner setup **+5.19 ns** (typ +9.34), hold +0.069 ns, 0 violations, 0 routing DRC, 0 KLayout DRC, LVS clean, 7,303 cells, 16.1 % (the bigger macro), 5.0 mW. The stripe step put 8 VPWR + 8 VGND stripes on the macro's columns (3 / 2 / 3 pairs). Worst paths unchanged in kind (instruction register field -> stall -> `imem` forward flags).
 
 ## Stretch goals and scalability (2026-11-29)
 

@@ -26,7 +26,12 @@ module imem #(
 	input  wire              we1,     // Write enable 1 (loader or STORE)
 
 	output wire [15:0]       instr0,  // Read data 0 (to core 0 / loader)
-	output wire [15:0]       instr1   // Read data 1 (to core 1)
+	output wire [15:0]       instr1,  // Read data 1 (to core 1)
+
+	// Step 8: which port wins when both write one address in the same cycle (host config, static
+	// while running), and a pulse when that happens (in the cycle the writes land)
+	input  wire              prio1,   // 0: port 0 wins, 1: port 1 wins
+	output wire              collide
 );
 
 	generate
@@ -47,8 +52,8 @@ module imem #(
 			// writes through a halted core's port.
 			//
 			// The macro has no conflict handling between its ports, so:
-			//  - both ports write one address in the same cycle: port 0 wins (port 1's write is
-			//    dropped), as in the flip-flop build;
+			//  - both ports write one address in the same cycle: the port picked by prio1 wins (the
+			//    other write is dropped; step 8, host config), as in the flip-flop build;
 			//  - one port reads the address the other writes in the same cycle: the result is
 			//    undefined, so the new data is forwarded (registered at the edge, muxed at the
 			//    macro output, held while ren = 0). Same timing as the flip-flop build.
@@ -69,7 +74,10 @@ module imem #(
 				wdata1_q <= wdata1;
 			end
 
-			wire        we1_ok = we1_q && !(we0_q && (waddr0_q == waddr1_q));   // port 0 wins
+			wire        clash  = we0_q && we1_q && (waddr0_q == waddr1_q);
+			wire        we0_ok = we0_q && !(clash &&  prio1);   // the losing port's write is dropped
+			wire        we1_ok = we1_q && !(clash && !prio1);
+			assign      collide = clash;
 			wire [ADDR_W-1:0] addr0 = we0_q ? waddr0_q : raddr0;
 			wire [ADDR_W-1:0] addr1 = we1_q ? waddr1_q : raddr1;
 			wire        rd0    = ren0 && !we0_q;
@@ -113,7 +121,7 @@ module imem #(
 				end else if (hit00 || hit10) begin             // the output follows the write
 					fwd0_q  <= 1'b1;
 					fnew0_q <= 1'b1;
-					fsrc0_q <= !hit00;
+					fsrc0_q <= (hit00 && hit10) ? prio1 : hit10;   // both: a clash, the winner
 				end
 
 				fnew1_q <= 1'b0;
@@ -125,7 +133,7 @@ module imem #(
 				end else if (hit01 || hit11) begin
 					fwd1_q  <= 1'b1;
 					fnew1_q <= 1'b1;
-					fsrc1_q <= !hit01;
+					fsrc1_q <= (hit01 && hit11) ? prio1 : hit11;
 				end
 
 				if (fnew0_q) fwd0_data <= fsrc0_q ? lw1 : lw0;
@@ -155,7 +163,7 @@ module imem #(
 			RM_IHPSG13_2P_512x16_c2_bm_bist u_sram (
 				.A_CLK       (clk),
 				.A_MEN       (1'b1),
-				.A_WEN       (we0_q),
+				.A_WEN       (we0_ok),
 				.A_REN       (rd0),
 				.A_ADDR      (addr0),
 				.A_DIN       (wdata0_q),
@@ -211,6 +219,11 @@ module imem #(
 				wdata1_q <= wdata1;
 			end
 
+			wire clash  = we0_q && we1_q && (waddr0_q == waddr1_q);
+			wire we0_ok = we0_q && !(clash &&  prio1);   // the losing port's write is dropped
+			wire we1_ok = we1_q && !(clash && !prio1);
+			assign collide = clash;
+
 			instruction_memory #(
 				.ADDR_W(ADDR_W)
 			) u_instruction_memory (
@@ -219,8 +232,8 @@ module imem #(
 				.waddr1 (waddr1_q),
 				.wdata0 (wdata0_q),
 				.wdata1 (wdata1_q),
-				.we0    (we0_q),
-				.we1    (we1_q),
+				.we0    (we0_ok),
+				.we1    (we1_ok),
 				.addr0  (raddr0),
 				.addr1  (raddr1),
 				.instr0 (rdata0),
@@ -236,16 +249,16 @@ module imem #(
 				if (ren0) ra0_q <= raddr0;
 				if (ren1) ra1_q <= raddr1;
 
-				if (we0_q && (waddr0_q == a0))
+				if (we0_ok && (waddr0_q == a0))
 					instr0_r <= wdata0_q;
-				else if (we1_q && (waddr1_q == a0))
+				else if (we1_ok && (waddr1_q == a0))
 					instr0_r <= wdata1_q;
 				else if (ren0)
 					instr0_r <= rdata0;
 
-				if (we0_q && (waddr0_q == a1))
+				if (we0_ok && (waddr0_q == a1))
 					instr1_r <= wdata0_q;
-				else if (we1_q && (waddr1_q == a1))
+				else if (we1_ok && (waddr1_q == a1))
 					instr1_r <= wdata1_q;
 				else if (ren1)
 					instr1_r <= rdata1;
