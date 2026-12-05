@@ -74,33 +74,65 @@ module imem #(
 			wire        rd0    = ren0 && !we0_q;
 			wire        rd1    = ren1 && !we1_q;
 
-			reg         fwd0_q, fwd1_q;   // the output shows forwarded data
-			reg  [15:0] fwd0_data, fwd1_data;
-			reg  [7:0]  ra0_q, ra1_q;     // address the output shows
+			// Forwarding, in two steps so that the read decision (rd0/rd1, which comes from the core's
+			// halt and stall logic) never reaches the 16-bit data flops:
+			//  - at the edge where a write lands on the address the output will show, 3 flags per port
+			//    record it: fwd_q (show forwarded data), fsrc_q (which port wrote), fnew_q (new now);
+			//  - in the next cycle the output shows lw0/lw1, plain copies of the write data that landed
+			//    at that edge (loaded every cycle), and fwd_data copies it at the next edge (enable =
+			//    fnew_q, a flop) to keep showing it while the output holds.
+			// GDS 2026-12-05 (variant A): the old single-step version put rd1 on fwd1_data's load
+			// enable, and the hold delay cells needed by the short wdata_q -> fwd_data path sat on the
+			// worst setup path (+1.906 ns, 1.2-1.9 ns of hold cells).
+			reg  [15:0] lw0, lw1;            // write data that landed at the last edge
 			always @(posedge clk) begin
-				if (rd0) begin
-					ra0_q     <= raddr0;
-					fwd0_q    <= we1_q && (waddr1_q == raddr0);   // rd0 needs !we0_q, so no clash here
-					fwd0_data <= wdata1_q;
-				end else if (we0_q && (waddr0_q == ra0_q)) begin   // a write lands on the held address:
-					fwd0_q    <= 1'b1;                            // the output follows it (port 0 wins)
-					fwd0_data <= wdata0_q;
-				end else if (we1_q && (waddr1_q == ra0_q)) begin
-					fwd0_q    <= 1'b1;
-					fwd0_data <= wdata1_q;
-				end
-				if (rd1) begin
-					ra1_q     <= raddr1;
-					fwd1_q    <= we0_q && (waddr0_q == raddr1);
-					fwd1_data <= wdata0_q;
-				end else if (we0_q && (waddr0_q == ra1_q)) begin
-					fwd1_q    <= 1'b1;
-					fwd1_data <= wdata0_q;
-				end else if (we1_q && (waddr1_q == ra1_q)) begin
-					fwd1_q    <= 1'b1;
-					fwd1_data <= wdata1_q;
-				end
+				lw0 <= wdata0_q;
+				lw1 <= wdata1_q;
 			end
+
+			reg         fwd0_q, fwd1_q;      // the output shows forwarded data
+			reg         fsrc0_q, fsrc1_q;    // 0: port 0's write, 1: port 1's
+			reg         fnew0_q, fnew1_q;    // forwarded at the last edge: data is in lw*
+			reg  [15:0] fwd0_data, fwd1_data;
+			reg  [7:0]  ra0_q, ra1_q;        // address the output shows
+
+			// A write lands on the held address (port 0 first: port 0 wins)
+			wire hit00 = we0_q && (waddr0_q == ra0_q);
+			wire hit10 = we1_q && (waddr1_q == ra0_q);
+			wire hit01 = we0_q && (waddr0_q == ra1_q);
+			wire hit11 = we1_q && (waddr1_q == ra1_q);
+
+			always @(posedge clk) begin
+				fnew0_q <= 1'b0;
+				if (rd0) begin
+					ra0_q   <= raddr0;
+					fwd0_q  <= we1_q && (waddr1_q == raddr0);   // rd0 needs !we0_q, so no clash here
+					fnew0_q <= we1_q && (waddr1_q == raddr0);
+					fsrc0_q <= 1'b1;
+				end else if (hit00 || hit10) begin             // the output follows the write
+					fwd0_q  <= 1'b1;
+					fnew0_q <= 1'b1;
+					fsrc0_q <= !hit00;
+				end
+
+				fnew1_q <= 1'b0;
+				if (rd1) begin
+					ra1_q   <= raddr1;
+					fwd1_q  <= we0_q && (waddr0_q == raddr1);
+					fnew1_q <= we0_q && (waddr0_q == raddr1);
+					fsrc1_q <= 1'b0;
+				end else if (hit01 || hit11) begin
+					fwd1_q  <= 1'b1;
+					fnew1_q <= 1'b1;
+					fsrc1_q <= !hit01;
+				end
+
+				if (fnew0_q) fwd0_data <= fsrc0_q ? lw1 : lw0;
+				if (fnew1_q) fwd1_data <= fsrc1_q ? lw1 : lw0;
+			end
+
+			wire [15:0] fwd0_now = fnew0_q ? (fsrc0_q ? lw1 : lw0) : fwd0_data;
+			wire [15:0] fwd1_now = fnew1_q ? (fsrc1_q ? lw1 : lw0) : fwd1_data;
 
 `ifndef SYNTHESIS
 `ifdef FUNCTIONAL
@@ -116,8 +148,8 @@ module imem #(
 `endif
 
 			wire [15:0] dout0, dout1;
-			assign instr0 = fwd0_q ? fwd0_data : dout0;
-			assign instr1 = fwd1_q ? fwd1_data : dout1;
+			assign instr0 = fwd0_q ? fwd0_now : dout0;
+			assign instr1 = fwd1_q ? fwd1_now : dout1;
 
 			RM_IHPSG13_2P_256x16_c2_bm_bist u_sram (
 				.A_CLK       (clk),
