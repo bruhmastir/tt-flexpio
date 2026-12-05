@@ -113,9 +113,8 @@ module pio_core #(
 		if (ir_load) instr_q <= instr;
 	end
 
-	// Bubble: decoder sees 16'h0000 (NOP) so nothing has a side effect
+	// Bubble: every control flag reads 0 (registered flags are gated below), so nothing has a side effect
 	wire        exec_valid = valid_e && !halt_fall && !halt;
-	wire [15:0] instr_exec = exec_valid ? instr_q : 16'h0000;
 
 	wire        pc_restart = halt_fall && !resume;
 	wire        pc_resume  = halt_fall && resume;
@@ -226,7 +225,7 @@ module pio_core #(
 	);
 
 	instruction_decoder u_i_dec (
-		.instr           (instr_exec),
+		.instr           (instr_q),   // fields only: not gated, every use is guarded by a flag above
 		.wr_en           (),
 		.wr_addr         (wr_addr),
 		.rd_addr1        (rd_addr1),
