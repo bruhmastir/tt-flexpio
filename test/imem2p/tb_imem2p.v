@@ -171,6 +171,30 @@ module tb_imem2p;
 			ren0 = 0; ren1 = 0;
 			check(instr0, 16'h6262, "sram: port 0 write landed");
 			check(instr1, 16'h6565, "sram: port 1 write landed");
+			// f) a held output follows a write that lands on its address (step 10), from either
+			//    port, and keeps it while held; an unrelated write leaves it alone.
+			//    instr0 holds 0x62, instr1 holds 0x65 (ren = 0 throughout)
+			we1 = 1; waddr1 = 8'h65; wdata1 = 16'h7171;                 // port 1 own write
+			@(negedge clk); we1 = 0;
+			@(negedge clk); check(instr1, 16'h7171, "sram: held 1 follows own write");
+			@(negedge clk); check(instr1, 16'h7171, "sram: held 1 keeps own write");
+			we0 = 1; waddr0 = 8'h65; wdata0 = 16'h7272;                 // port 0 -> held 1
+			@(negedge clk); we0 = 0;
+			@(negedge clk); check(instr1, 16'h7272, "sram: held 1 follows port 0 write");
+			@(negedge clk); check(instr1, 16'h7272, "sram: held 1 keeps port 0 write");
+			we0 = 1; waddr0 = 8'h62; wdata0 = 16'h7373;                 // port 0 own write
+			@(negedge clk); we0 = 0;
+			@(negedge clk); check(instr0, 16'h7373, "sram: held 0 follows own write");
+			@(negedge clk); check(instr0, 16'h7373, "sram: held 0 keeps own write");
+			we1 = 1; waddr1 = 8'h62; wdata1 = 16'h7474;                 // port 1 -> held 0
+			@(negedge clk); we1 = 0;
+			@(negedge clk); check(instr0, 16'h7474, "sram: held 0 follows port 1 write");
+			we1 = 1; waddr1 = 8'h99; wdata1 = 16'h7575;                 // unrelated writes
+			we0 = 1; waddr0 = 8'h98; wdata0 = 16'h7676;
+			@(negedge clk); we0 = 0; we1 = 0;
+			@(negedge clk); check(instr0, 16'h7474, "sram: unrelated write keeps held 0");
+			check(instr1, 16'h7272, "sram: unrelated write keeps held 1");
+			@(negedge clk); check(instr0, 16'h7474, "sram: held 0 still kept");
 		end
 		if (errors == 0) $display("ALL PASS");
 		else             $display("%0d FAILURES", errors);
