@@ -20,16 +20,16 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 45,
+  "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
   "CLOCK_PERIOD": 16.7,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
-  "//hold_margin": "Lowered from 0.1 / 0.05 (step 9, 2026-12-05): the margin made the flow pad pc_f's short hold-my-value path (+0.03 ns real hold slack) with a 0.63 ns delay cell at pc_f's D input, which the setup-critical SRAM -> next-PC path also passes through. Real hold violations are still fixed, and sign-off fails the run if any remain.",
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.0,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.0,
+  "//hold_margin": "Lowered from 0.1 / 0.05 (step 9, 2026-12-05): the margin made the flow pad pc_f's short hold-my-value path (+0.03 ns real hold slack) with a 0.63 ns delay cell at pc_f's D input, which the setup-critical SRAM -> next-PC path also passes through. Real hold violations are still fixed, and sign-off fails the run if any remain. Raised to 0.05 / 0.05 (step 10, 2026-12-05, user) for run-to-run variation, after imem.v's forward data was moved off the halt/stall path so the padding lands on short paths only.",
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
