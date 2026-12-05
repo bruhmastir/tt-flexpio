@@ -19,7 +19,7 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     DELAY N                     N cycles in total (1..2048); DELAY 1 = one-cycle NOP, DELAY 0 = nothing
     RATE  Rhi, Rlo              serial bit period N = {Rhi, Rlo} clocks (0 = 65536)
     PINOWN Rmask, Rowner        pins in Rmask get owner Rowner (core number; 2 cores: bit 0)
-    STORE Raddr, Rhi, Rlo       mem[Raddr] = {Rhi, Rlo} (2 cycles; the next word is fetched after the write)
+    STORE Raddr, Rhi, Rlo       mem[Raddr] = {Rhi, Rlo} (3 cycles: execute, write, refetch the next word)
     LDI   Rd, imm|label         8-bit immediate (a label gives its address)
     MOV   Rd, Rs
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb

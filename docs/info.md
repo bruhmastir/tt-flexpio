@@ -10,7 +10,7 @@ The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabric
 
 **Core.** A 2-stage pipeline (fetch, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
 (`ADD SUB AND OR XOR NOT`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
-`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 2 clocks, and the word after it is fetched after the write, so even storing over the next instruction works. All inputs pass through two-flop synchronisers.
+`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. All inputs pass through two-flop synchronisers.
 
 **Pins.**
 - `OUT_P` / `OUT_I` set the selected pins to a register value or an immediate bit. A mode field decides what the other pins do: hold, drive 0, or release (high-Z). Release gives open-drain lines for I2C.

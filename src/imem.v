@@ -32,41 +32,55 @@ module imem #(
 		if (USE_SRAM) begin : gen_sram
 			// ---------------------------------------------------------------------------------
 			// SRAM macro. Each port has ONE address, so a port reads OR writes in a cycle.
-			// That always fits: a STORE writes in its execute cycle, when the fetch that the
-			// same edge would do is thrown away anyway (STORE refetches the next word in its
-			// second cycle and then reads the new data straight from the array). The loader only
-			// writes through a halted core's port. So no write registers and no same-port forward.
+			//
+			// Writes are registered (we_q, waddr_q, wdata_q), as in the flip-flop build, so they
+			// land one cycle after they are issued, and the macro's write inputs come only from
+			// these flops. Why: the macro's clock-to-output is up to 5.3 ns, so logic that
+			// decided this cycle's write from the instruction coming out of the macro was too
+			// late (GDS 2026-12-05: -0.02 ns); and its address/data hold times (up to 1.4 ns)
+			// made the flow pad the register-file outputs, which the jump compare also uses.
+			//
+			// A port's write cycle replaces its fetch. A STORE therefore takes 3 cycles: execute
+			// (issue the write; that edge's fetch is thrown away), write (the port is busy, the
+			// core waits), refetch pc_e + 1 (program_counter.v, store_wait). The loader only
+			// writes through a halted core's port.
 			//
 			// The macro has no conflict handling between its ports, so:
 			//  - both ports write one address in the same cycle: port 0 wins (port 1's write is
 			//    dropped), as in the flip-flop build;
 			//  - one port reads the address the other writes in the same cycle: the result is
-			//    undefined, so the new data is forwarded. The match is registered at the edge and
-			//    selected at the macro output; it holds with the output while ren = 0.
-			// Note: the other core sees a STORE one cycle earlier than in the flip-flop build
-			// (whose write ports are registered).
+			//    undefined, so the new data is forwarded (registered at the edge, muxed at the
+			//    macro output, held while ren = 0). Same timing as the flip-flop build.
+			// All of this uses only the registered write signals.
 			// ---------------------------------------------------------------------------------
-			// Only the macro's write enable needs the clash compare (port 0 wins). The read and
-			// forward controls use the raw we1: in a clash cycle port 1 is writing (STORE or
-			// loader), so its read is not needed either. This keeps the address compare off
-			// the timing path SRAM out -> decode -> STORE address -> forward flop enable
-			// (it was the worst path, -0.02 ns at the slow corner, GDS run on 2026-12-05).
-			wire        we1_ok = we1 && !(we0 && (waddr0 == waddr1));   // port 0 wins
-			wire [7:0]  addr0  = we0 ? waddr0 : raddr0;
-			wire [7:0]  addr1  = we1 ? waddr1 : raddr1;
-			wire        rd0    = ren0 && !we0;
-			wire        rd1    = ren1 && !we1;
+			reg         we0_q, we1_q;
+			reg  [7:0]  waddr0_q, waddr1_q;
+			reg  [15:0] wdata0_q, wdata1_q;
+			always @(posedge clk) begin
+				we0_q    <= we0;
+				waddr0_q <= waddr0;
+				wdata0_q <= wdata0;
+				we1_q    <= we1;
+				waddr1_q <= waddr1;
+				wdata1_q <= wdata1;
+			end
+
+			wire        we1_ok = we1_q && !(we0_q && (waddr0_q == waddr1_q));   // port 0 wins
+			wire [7:0]  addr0  = we0_q ? waddr0_q : raddr0;
+			wire [7:0]  addr1  = we1_q ? waddr1_q : raddr1;
+			wire        rd0    = ren0 && !we0_q;
+			wire        rd1    = ren1 && !we1_q;
 
 			reg         fwd0_q, fwd1_q;   // the output shows forwarded data
 			reg  [15:0] fwd0_data, fwd1_data;
 			always @(posedge clk) begin
 				if (rd0) begin
-					fwd0_q    <= we1 && (waddr1 == raddr0);   // rd0 needs !we0, so a clash never gets here
-					fwd0_data <= wdata1;
+					fwd0_q    <= we1_q && (waddr1_q == raddr0);   // rd0 needs !we0_q, so no clash here
+					fwd0_data <= wdata1_q;
 				end
 				if (rd1) begin
-					fwd1_q    <= we0 && (waddr0 == raddr1);
-					fwd1_data <= wdata0;
+					fwd1_q    <= we0_q && (waddr0_q == raddr1);
+					fwd1_data <= wdata0_q;
 				end
 			end
 
@@ -90,10 +104,10 @@ module imem #(
 			RM_IHPSG13_2P_256x16_c2_bm_bist u_sram (
 				.A_CLK       (clk),
 				.A_MEN       (1'b1),
-				.A_WEN       (we0),
+				.A_WEN       (we0_q),
 				.A_REN       (rd0),
 				.A_ADDR      (addr0),
-				.A_DIN       (wdata0),
+				.A_DIN       (wdata0_q),
 				.A_DLY       (1'b1),        // mandatory: tie to 1
 				.A_DOUT      (dout0),
 				.A_BM        (16'hFFFF),    // write all 16 bits
@@ -110,7 +124,7 @@ module imem #(
 				.B_WEN       (we1_ok),
 				.B_REN       (rd1),
 				.B_ADDR      (addr1),
-				.B_DIN       (wdata1),
+				.B_DIN       (wdata1_q),
 				.B_DLY       (1'b1),
 				.B_DOUT      (dout1),
 				.B_BM        (16'hFFFF),

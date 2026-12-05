@@ -89,16 +89,23 @@ module tb_imem2p;
 		@(negedge clk);
 		ren1 = 0;
 		check(instr1, 16'hBEEF, "forward port 0 write to port 1 read");
-		//    c) both write the same address, forward must agree with the array (port 0)
+		//    c) both write the same address, forward must agree with the array (port 0).
+		//       The flip-flop build can read on a port in the cycle its own write lands; the SRAM
+		//       cannot (one address per port: that cycle is the write), so it reads a cycle later.
 		@(negedge clk);
 		we0 = 1; waddr0 = 8'h50; wdata0 = 16'h5A5A;
 		we1 = 1; waddr1 = 8'h50; wdata1 = 16'hA5A5;
 		@(negedge clk);
-		we0 = 0; we1 = 0; ren0 = 1; ren1 = 1; raddr0 = 8'h50; raddr1 = 8'h50;
+		we0 = 0; we1 = 0;
+		if (USE_SRAM) begin
+			#1 check({15'd0, dut.gen_sram.we1_ok}, 16'd0, "sram: port 1 write blocked on clash");
+			@(negedge clk);
+		end
+		ren0 = 1; ren1 = 1; raddr0 = 8'h50; raddr1 = 8'h50;
 		@(negedge clk);
 		ren0 = 0; ren1 = 0;
-		check(instr0, 16'h5A5A, "same-address forward, port 0 wins (rd 0)");
-		check(instr1, 16'h5A5A, "same-address forward, port 0 wins (rd 1)");
+		check(instr0, 16'h5A5A, "same-address write, port 0 wins (rd 0)");
+		check(instr1, 16'h5A5A, "same-address write, port 0 wins (rd 1)");
 
 		// 4. ren low holds the output
 		@(negedge clk);
@@ -107,60 +114,64 @@ module tb_imem2p;
 		check(instr0, 16'h5A5A, "ren0 = 0 holds instr0");
 		check(instr1, 16'h5A5A, "ren1 = 0 holds instr1");
 
-		// 5. SRAM only: the other port reads an address in the SAME cycle it is written. The macro
-		//    leaves this undefined, so imem forwards the new data (and holds it while ren = 0).
-		//    (The flip-flop build shows the old word here and the new one a cycle later.)
+		// 5. SRAM only (writes are registered: issued in one cycle, land at the end of the next)
 		if (USE_SRAM) begin
+			// a) the other port reads the address in the cycle the write lands: forwarded, held
 			@(negedge clk);
 			we1 = 1; waddr1 = 8'h60; wdata1 = 16'h6060;
-			ren0 = 1; raddr0 = 8'h60;
 			@(negedge clk);
-			we1 = 0; ren0 = 0;
-			check(instr0, 16'h6060, "sram: same-cycle forward port 1 -> 0");
+			we1 = 0; ren0 = 1; raddr0 = 8'h60;
+			@(negedge clk);
+			ren0 = 0;
+			check(instr0, 16'h6060, "sram: forward port 1 -> 0 in the landing cycle");
 			@(negedge clk);
 			check(instr0, 16'h6060, "sram: forwarded word held, ren0 = 0");
-			@(negedge clk);
+			// b) same, port 0 -> port 1; the next read comes from the array, no forward
 			we0 = 1; waddr0 = 8'h61; wdata0 = 16'h6161;
-			ren1 = 1; raddr1 = 8'h61;
 			@(negedge clk);
-			we0 = 0;
-			check(instr1, 16'h6161, "sram: same-cycle forward port 0 -> 1");
-			raddr1 = 8'h10;   // next read comes from the array again, no forward
+			we0 = 0; ren1 = 1; raddr1 = 8'h61;
+			@(negedge clk);
+			check(instr1, 16'h6161, "sram: forward port 0 -> 1 in the landing cycle");
+			ren1 = 0;
+			@(negedge clk);
+			check(instr1, 16'h6161, "sram: forwarded word held, ren1 = 0");
+			ren1 = 1; raddr1 = 8'h10;
 			@(negedge clk);
 			ren1 = 0;
 			check(instr1, 16'hAAAA, "sram: forward cleared on next read");
-			// a write on a port does not change its own output, even with ren = 1
+			// c) a port's own write cycle does not change its output, even with ren = 1
+			we0 = 1; waddr0 = 8'h62; wdata0 = 16'h6262;
 			@(negedge clk);
-			we0 = 1; waddr0 = 8'h62; wdata0 = 16'h6262; ren0 = 1; raddr0 = 8'h20;
+			we0 = 0; ren0 = 1; raddr0 = 8'h20;
 			@(negedge clk);
-			we0 = 0; ren0 = 0;
-			check(instr0, 16'h6060, "sram: port 0 write keeps instr0");
+			ren0 = 0;
+			check(instr0, 16'h6060, "sram: port 0 write cycle keeps instr0");
+			we1 = 1; waddr1 = 8'h65; wdata1 = 16'h6565;
 			@(negedge clk);
-			we1 = 1; waddr1 = 8'h65; wdata1 = 16'h6565; ren1 = 1; raddr1 = 8'h20;
+			we1 = 0; ren1 = 1; raddr1 = 8'h20;
 			@(negedge clk);
-			we1 = 0; ren1 = 0;
-			check(instr1, 16'hAAAA, "sram: port 1 write keeps instr1");
-			// a write to a DIFFERENT address than the other port reads is not forwarded
+			ren1 = 0;
+			check(instr1, 16'hAAAA, "sram: port 1 write cycle keeps instr1");
+			// d) a write to a DIFFERENT address than the other port reads is not forwarded
+			we0 = 1; waddr0 = 8'h63; wdata0 = 16'h6363;
 			@(negedge clk);
-			we0 = 1; waddr0 = 8'h63; wdata0 = 16'h6363; ren1 = 1; raddr1 = 8'h20;
+			we0 = 0; ren1 = 1; raddr1 = 8'h20;
 			@(negedge clk);
-			we0 = 0; ren1 = 0;
-			check(instr1, 16'hBBBB, "sram: other-address write not forwarded");
+			ren1 = 0;
+			check(instr1, 16'hBBBB, "sram: other-address write not forwarded (0 -> 1)");
+			we1 = 1; waddr1 = 8'h66; wdata1 = 16'h6666;
 			@(negedge clk);
-			we1 = 1; waddr1 = 8'h66; wdata1 = 16'h6666; ren0 = 1; raddr0 = 8'h10;
+			we1 = 0; ren0 = 1; raddr0 = 8'h10;
 			@(negedge clk);
-			we1 = 0; ren0 = 0;
+			ren0 = 0;
 			check(instr0, 16'hAAAA, "sram: other-address write not forwarded (1 -> 0)");
-			// same-address write on both ports: port 1's write must be blocked at the macro
-			// (the model happens to let port A win anyway; the silicon is undefined)
+			// e) the written words are in the array
+			ren0 = 1; raddr0 = 8'h62; ren1 = 1; raddr1 = 8'h65;
 			@(negedge clk);
-			we0 = 1; waddr0 = 8'h64; wdata0 = 16'h0064;
-			we1 = 1; waddr1 = 8'h64; wdata1 = 16'h1064;
-			#1 check({15'd0, dut.gen_sram.we1_ok}, 16'd0, "sram: port 1 write blocked on clash");
-			@(negedge clk);
-			we0 = 0; we1 = 0;
+			ren0 = 0; ren1 = 0;
+			check(instr0, 16'h6262, "sram: port 0 write landed");
+			check(instr1, 16'h6565, "sram: port 1 write landed");
 		end
-
 		if (errors == 0) $display("ALL PASS");
 		else             $display("%0d FAILURES", errors);
 		$finish;
