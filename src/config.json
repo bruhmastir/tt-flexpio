@@ -43,6 +43,7 @@
   "//": "Instance name is the flattened Yosys path of imem.v's gen_sram.u_sram.",
   "//": "MX: the macro's signal pins (Metal2, on its y=0 edge) face up, toward the logic and the I/O pins on the top edge.",
   "//": "Location on the site grid: x = 2.88 + 0.48 * 1244, y = row 10 (3.78 * 10).",
+  "//": "lib keys match the corner names (nom_typ_1p20V_25C, nom_fast_1p32V_m40C, nom_slow_1p08V_125C); nom_*/min_*/max_* would load the typical lib in every corner. (No // keys inside MACROS: LibreLane rejects them.)",
   "MACROS": {
     "RM_IHPSG13_2P_256x16_c2_bm_bist": {
       "instances": {
@@ -57,7 +58,6 @@
       "lef": [
         "pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_2P_256x16_c2_bm_bist.lef"
       ],
-      "//lib": "Keys match the corner names (nom_typ_1p20V_25C, nom_fast_1p32V_m40C, nom_slow_1p08V_125C); nom_*/min_*/max_* would load the typical lib in every corner.",
       "lib": {
         "*_typ_*": [
           "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_2P_256x16_c2_bm_bist_typ_1p20V_25C.lib"
