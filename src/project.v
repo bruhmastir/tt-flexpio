@@ -20,7 +20,7 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// Parameters
 	// =========================================================================
-	localparam ADDR_W    = 8;
+	localparam ADDR_W    = 7;
 	localparam NUM_CORES = 2; // Set to 1 or 2
 
 	// =========================================================================
@@ -425,7 +425,7 @@ module tt_um_bruhmastir_flexpio (
 		.clk      (clk),
 		.rst_n    (rst_n),
 		.we       (cfg_we),
-		.addr     (load_waddr),         // register number (ADDR_W = 8)
+		.addr     ({1'b0, load_waddr}),        // register number (ADDR_W = 8)
 		.wdata    (load_wdata[7:0]),    // value = low byte of the word
 		.enabled  (enabled),
 		.owners   (cfg_owners),
