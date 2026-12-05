@@ -22,6 +22,7 @@ PROJECT_SOURCES += stall_unit.v
 PROJECT_SOURCES += serial_unit.v
 PROJECT_SOURCES += pio_core.v
 PROJECT_SOURCES += config_regs.v
+PROJECT_SOURCES += mailbox.v
 
 ifneq ($(GATES),yes)
 

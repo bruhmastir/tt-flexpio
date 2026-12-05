@@ -20,6 +20,9 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     RATE  Rhi, Rlo              serial bit period N = {Rhi, Rlo} clocks (0 = 65536)
     PINOWN Rmask, Rowner        pins in Rmask get owner Rowner (core number; 2 cores: bit 0)
     STORE Raddr, Rhi, Rlo       mem[Raddr] = {Rhi, Rlo} (3 cycles: execute, write, refetch the next word)
+    SEND  n, Rs                 queue Rs to core n (stalls while that queue is full)
+    RECV  Rd, n                 Rd = oldest message from core n (stalls while there is none)
+    MBOX  Rd, IN | OUT          IN: bit k = message from core k waiting; OUT: bit k = queue to core k full
     LDI   Rd, imm|label         8-bit immediate (a label gives its address)
     MOV   Rd, Rs
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb
@@ -39,7 +42,8 @@ MEM_WORDS = 256
 
 OPCODES = {
     "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "PINOWN": 0b00110, "OUT_I": 0b00111,
-    "WAIT": 0b01000, "DELAY": 0b01001, "RATE": 0b01100, "STORE": 0b01101,
+    "WAIT": 0b01000, "DELAY": 0b01001, "MBOX": 0b01010, "RATE": 0b01100, "STORE": 0b01101,
+    "SEND": 0b01110, "RECV": 0b01111,
     "LDI": 0b10000, "MOV": 0b10001,
     "XOR": 0b10010, "NOT": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
     "CALL": 0b11000, "RET": 0b11001, "JMP": 0b11010, "JMPA": 0b11100, "JMPB": 0b11101,
@@ -214,6 +218,18 @@ def assemble(text):
         elif op == "STORE":
             need(3)
             words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2])))
+        elif op == "SEND":
+            need(2)
+            words.append(_fields(op, num(args[0], 0, 7, "core"), reg(args[1])))
+        elif op == "RECV":
+            need(2)
+            words.append(_fields(op, reg(args[0]), num(args[1], 0, 7, "core")))
+        elif op == "MBOX":
+            need(2)
+            d = args[1].upper()
+            if d not in ("IN", "OUT"):
+                err(f"unknown direction '{args[1]}' (use IN, OUT)")
+            words.append(_fields(op, reg(args[0]), low=1 if d == "OUT" else 0))
         elif op == "LDI":
             need(2)
             words.append((OPCODES[op] << 11) | (reg(args[0]) << 8) | num(args[1], -128, 255, "immediate") & 0xFF)

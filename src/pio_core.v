@@ -34,12 +34,26 @@ module pio_core #(
 	output wire [7:0]        owner_mask,
 	output wire [7:0]        owner_vals,
 
+	// Mailboxes (mailbox.v, shared by all cores in project.v)
+	output wire              mbox_send_req,   // SEND in execute
+	output wire              mbox_recv_req,   // RECV in execute
+	output wire [2:0]        mbox_core_sel,   // the other core it names
+	output wire [7:0]        mbox_send_data,
+	input  wire              mbox_send_stall, // queue full: SEND waits
+	input  wire              mbox_recv_stall, // queue empty: RECV waits
+	input  wire              mbox_recv_wr,    // 0: invalid core number, RECV writes nothing
+	input  wire [7:0]        mbox_recv_data,
+	input  wire [7:0]        mbox_in_map,     // MBOX Rd, IN
+	input  wire [7:0]        mbox_out_map,    // MBOX Rd, OUT
+
 	// Debug view
 	output wire [ADDR_W-1:0] pc_e,
 	input  wire [2:0]        dbg_reg,
 	output wire [7:0]        dbg_reg_data,
 	output wire              delay_stall,
 	output wire              wait_stall,
+	output wire              send_stall,      // status: stalled on SEND
+	output wire              recv_stall,      // status: stalled on RECV
 	output wire              busy,
 	output wire [2:0]        stack_depth
 );
@@ -87,6 +101,11 @@ module pio_core #(
 	wire [2:0]  bit_count;       // IN_S / OUT_S bit count ([4:2])
 	wire        valid_e;         // 0 = bubble, 1 = normal
 	wire        store_we;        // Enable write for store instructions
+	wire        is_send;         // SEND n, Rs
+	wire        is_recv;         // RECV Rd, n
+	wire        is_mbox;         // MBOX Rd, IN/OUT
+	wire [2:0]  mbox_core;       // core number field
+	wire        mbox_out;        // MBOX: 1 = OUT bitmap
 
 	// =========================================================================
 	// Internal Datapath & Status Wires
@@ -121,7 +140,10 @@ module pio_core #(
 
 	wire [15:0] rate_val   = {rd_data1, rd_data2};
 	wire [7:0]  tx_data    = rd_data3;
-	wire [7:0]  in_data    = is_in_s ? rx_data : (uio_pins & rd_data1);
+	wire [7:0]  mbox_map   = mbox_out ? mbox_out_map : mbox_in_map;
+	wire [7:0]  in_data    = is_recv ? mbox_recv_data
+	                       : is_mbox ? mbox_map
+	                       : is_in_s ? rx_data : (uio_pins & rd_data1);
 
 	reg [7:0] wr_data;
 	always @(*) begin
@@ -134,8 +156,19 @@ module pio_core #(
 	end
 
 	wire [ADDR_W-1:0] jmp_addr   = target_src ? rd_data3[ADDR_W-1:0] : target_addr[ADDR_W-1:0];
-	wire              waiting    = stall || serial_stall || halt;
-	wire              wr_en_exec = wr_en && !halt && !serial_stall;
+	// Mailbox stalls come from the mailbox's registered counts (no path from the other core)
+	wire              mbox_stall = mbox_send_stall || mbox_recv_stall;
+	wire              waiting    = stall || serial_stall || mbox_stall || halt;
+	// A stalled RECV must not write yet; a RECV naming an invalid core never writes
+	wire              wr_en_exec = wr_en && !halt && !serial_stall && !mbox_stall && !(is_recv && !mbox_recv_wr);
+
+	// Mailbox requests (flags are already 0 in a bubble or while halted)
+	assign mbox_send_req  = is_send;
+	assign mbox_recv_req  = is_recv;
+	assign mbox_core_sel  = mbox_core;
+	assign mbox_send_data = rd_data1;          // SEND n, Rs: Rs in [7:5]
+	assign send_stall     = mbox_send_stall;
+	assign recv_stall     = mbox_recv_stall;
 
 	// IMEM Fetch & Store Outputs
 	// imem_ren: from the program counter (halt: the top level gives the port to the loader)
@@ -179,12 +212,15 @@ module pio_core #(
 	wire is_out_s_d;
 	wire is_in_d;
 	wire is_in_s_d;
-	reg  [22:0] ctl_q;
+	wire is_send_d;
+	wire is_recv_d;
+	wire is_mbox_d;
+	reg  [25:0] ctl_q;
 	always @(posedge clk) begin
-		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d};
+		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d, is_send_d, is_recv_d, is_mbox_d};
 	end
 	// Bubble: every flag reads 0, as the decoder gives for a NOP
-	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s} = exec_valid ? ctl_q : 23'd0;
+	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s, is_send, is_recv, is_mbox} = exec_valid ? ctl_q : 26'd0;
 
 	instruction_decoder u_dec_s2 (
 		.instr           (instr),
@@ -208,6 +244,11 @@ module pio_core #(
 		.is_out_s        (is_out_s_d),
 		.is_in           (is_in_d),
 		.is_in_s         (is_in_s_d),
+		.is_send         (is_send_d),
+		.is_recv         (is_recv_d),
+		.is_mbox         (is_mbox_d),
+		.mbox_core       (),
+		.mbox_out        (),
 		.wr_addr         (),
 		.rd_addr1        (),
 		.rd_addr2        (),
@@ -259,7 +300,12 @@ module pio_core #(
 		.bit_count       (bit_count),
 		.serial_flags    (serial_flags),
 		.store_en        (),
-		.set_owner       ()
+		.set_owner       (),
+		.is_send         (),
+		.is_recv         (),
+		.is_mbox         (),
+		.mbox_core       (mbox_core),
+		.mbox_out        (mbox_out)
 	);
 
 	alu u_alu (

@@ -18,6 +18,8 @@ The same chip can speak UART, SPI, I2C or a custom protocol, chosen after fabric
 - `IN_P` reads the pins into a register.
 - `WAIT` stalls until the pins match a pattern; `DELAY` stalls for 1 to 2048 cycles.
 
+**Mailboxes.** Cores pass bytes through queues 2 messages deep, one per direction. `SEND n, Rs` queues a byte for core n and stalls only while that queue is full; `RECV Rd, n` takes the oldest message from core n and stalls only while there is none. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so cores stay cycle-exact with each other. `MBOX Rd, IN/OUT` reads which queues have messages or are full without stalling. In the status view, page 0 (`ui[2:0]` = 0) shows the `RECV`/`SEND` stall bits and page 1 the queue counts.
+
 **Serial unit.** Shifts 1 to 8 bits per instruction in hardware, one bit every N clocks.
 - `RATE` sets N, from 1 to 65536 clocks.
 - `OUT_S` shifts a register out on one pin. `IN_S` samples one pin in the middle of each bit.

@@ -100,6 +100,10 @@ def test_other_encodings():
     assert assemble("JMPB R6, R1, R2, GE") == [0xEE2B]    # 11101 110 001 010 11
     assert assemble("PINOWN R2, R3") == [0x304C]          # 00110 000 010 011 00
     assert assemble("STORE R1, R2, R4") == [0x6950]       # 01101 001 010 100 00
+    assert assemble("SEND 1, R3") == [0x7160]             # 01110 001 011 000 00
+    assert assemble("RECV R5, 1") == [0x7D20]             # 01111 101 001 000 00
+    assert assemble("MBOX R7, IN") == [0x5700]            # 01010 111 000 000 00
+    assert assemble("MBOX R7, OUT") == [0x5701]           # 01010 111 000 000 01
     assert assemble("NOP") == [0x0000]
     assert assemble("RET") == [0xC800]
 
@@ -141,6 +145,9 @@ def test_errors():
     w = assemble("JMP far\n.org 200\nfar: JMP far")
     assert len(w) == 201 and w[0] == 0xD0C8 and w[1:200] == [0] * 199 and w[200] == 0xD0C8, w[:2]
     expect_error("NOP\nLDI R1", "line 2")
+    expect_error("SEND 8, R1", "out of range")
+    expect_error("RECV R1, R2", "not a number")
+    expect_error("MBOX R1, BOTH", "unknown direction")
 
 
 if __name__ == "__main__":
