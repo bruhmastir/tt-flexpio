@@ -16,6 +16,6 @@ iverilog -g2012 -DFUNCTIONAL ${IVFLAGS:-} -I "$src" -I "$here/common" -o "tb_$na
 	"$src/instruction_decoder.v" "$src/register_file.v" "$src/alu.v" \
 	"$src/jump_unit.v" "$src/pin_driver.v" "$src/loader.v" "$src/stall_unit.v" \
 	"$src/serial_unit.v" "$src/pio_core.v" "$src/config_regs.v" "$src/mailbox.v" \
-	"$here/sram_model/RM_IHPSG13_2P_256x16_c2_bm_bist.v" \
+	"$here/sram_model/RM_IHPSG13_2P_512x16_c2_bm_bist.v" \
 	"$here/sram_model/RM_IHPSG13_2P_core_behavioral_bm_bist_ideal.v"
 vvp -n "tb_$name.vvp" | grep -v -E "Not enough words|No such file|Unable to open"

@@ -35,7 +35,7 @@ An assembler (`test/assembling/assembler.py`) turns assembly with labels into a 
 
 ### Pinout
 
-Two cores share the memory: core 0 starts at address 0, core 1 at 128. Each GPIO pin has an owner core.
+Two cores share the 512-word memory as two 256-word pages: core 0 starts at address 0 of page 0, core 1 at address 0 of page 1. `PAGE CODE, n` sends the next taken jump to page n, `PAGE DATA, n` makes `STORE` write page n. Each GPIO pin has an owner core.
 
 | Pin | While running (HALT = 0) | While halted (HALT = 1) |
 |---|---|---|
@@ -64,12 +64,12 @@ until HALT has been raised and lowered once, normally after loading a program. O
 
 ### Loading a program
 
-1. Set `ui[6]` = 0 (halt every core), then HALT (`ui[7]`) = 1, then `ui[4]` = 0 and LOAD (`ui[5]`) = 1. The chip releases all GPIO pins.
+1. Set `ui[6]` = 0 (halt every core), then HALT (`ui[7]`) = 1, then `ui[4]` = 0, `ui[0]` = the page (0 or 1), and LOAD (`ui[5]`) = 1. The chip releases all GPIO pins. (If a debug view left `ui[5]` high, drop it first: LOAD must rise.)
 2. Put a byte on `uio[7:0]` and toggle STROBE (`ui[6]`) for each byte. Send the **start address** first, then each instruction as two bytes: `[15:8]`, then `[7:0]`.
 3. Optional check: set LOAD = 0. The read pointer returns to the start address. `uo[7:0]` shows one byte, and each STROBE toggle steps to the next. Compare them with what you sent.
 4. Set RESUME (`ui[3]`) = 0, then HALT = 0. The program starts at address 0.
 
-**Second core.** Load core 1's program at address 128 the same way. Then write the config registers: halted, `ui[4]` = 1 when LOAD rises, send the register number as the address byte and the value as the low byte of a word. Register `0x00` = enabled cores (`03` for both), `0x01` = pin owners (bit i = 1 gives pin i to core 1).
+**Second core.** Load core 1's program at address 0 of page 1 (`ui[0]` = 1 when LOAD rises) the same way. Then write the config registers: halted, `ui[4]` = 1 when LOAD rises, send the register number as the address byte and the value as the low byte of a word. Register `0x00` = enabled cores (`03` for both), `0x01` = pin owners (bit i = 1 gives pin i to core 1).
 
 **Reloading one core while the other runs.** Set `ui[6]` = 1 and the core number on `ui[2:0]`, then HALT = 1: only that core stops, and its pins are released. Send each byte as two nibbles on `ui[3:0]` (high nibble first, one STROBE toggle each); `uio` is not used. Readback steps one byte every two toggles.
 

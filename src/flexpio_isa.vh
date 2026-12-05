@@ -18,7 +18,8 @@ localparam [4:0] OP_OUT_I  = 5'b00111;
 // ---- Stalls (010XX) ----
 localparam [4:0] OP_WAIT   = 5'b01000;
 localparam [4:0] OP_DELAY  = 5'b01001;
-localparam [4:0] OP_MBOX   = 5'b01010;   // MBOX Rd, IN/OUT: Rd = mailbox bitmap ([0]: 0 = IN, 1 = OUT); never stalls
+localparam [4:0] OP_MBOX   = 5'b01010;
+localparam [4:0] OP_PAGE   = 5'b01011;   // PAGE CODE|DATA, n: [10] 0 = code (next taken jump), 1 = data (STORE); [0] = n   // MBOX Rd, IN/OUT: Rd = mailbox bitmap ([0]: 0 = IN, 1 = OUT); never stalls
 
 // ---- Miscellaneous (011XX) ----
 localparam [4:0] OP_RATE   = 5'b01100;   // Serial bit period N = {reg[7:5], reg[4:2]} clocks; N = 0 means 65536
@@ -45,5 +46,5 @@ localparam [4:0] OP_JMP    = 5'b11010;
 localparam [4:0] OP_JMPA   = 5'b11100;
 localparam [4:0] OP_JMPB   = 5'b11101;
 
-// Unassigned: 00000 00010 01011 11011 11110 11111
+// Unassigned: 00000 00010 11011 11110 11111
 // They match no case below and therefore decode as NOPs.

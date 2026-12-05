@@ -2,7 +2,8 @@
 
 module pio_core #(
 	parameter ADDR_W     = 8,
-	parameter START_ADDR = 0
+	parameter START_ADDR = 0,
+	parameter START_PAGE = 0    // step 11: memory address = {page, ADDR_W-bit address}
 ) (
 	input  wire              clk,
 	input  wire              rst_n,
@@ -14,12 +15,12 @@ module pio_core #(
 	input  wire [7:0]        ui_in_pins,
 
 	// Fetching (pc_f: the address the memory reads at the next edge, combinational)
-	output wire [ADDR_W-1:0] pc_f,
+	output wire [ADDR_W:0]   pc_f,        // {page, address}
 	output wire              imem_ren,
 
 	// Storing
 	output wire              imem_we,
-	output wire [ADDR_W-1:0] imem_waddr,
+	output wire [ADDR_W:0]   imem_waddr,  // {data page, Raddr}
 	output wire [15:0]       imem_wdata,
 
 	// Pin requests
@@ -48,6 +49,8 @@ module pio_core #(
 
 	// Debug view
 	output wire [ADDR_W-1:0] pc_e,
+	output wire              page_e,      // status: code page of pc_e
+	output reg               dpage,       // status: data page (STORE)
 	input  wire [2:0]        dbg_reg,
 	output wire [7:0]        dbg_reg_data,
 	output wire              delay_stall,
@@ -106,6 +109,9 @@ module pio_core #(
 	wire        is_mbox;         // MBOX Rd, IN/OUT
 	wire [2:0]  mbox_core;       // core number field
 	wire        mbox_out;        // MBOX: 1 = OUT bitmap
+	wire        is_page;         // PAGE
+	wire        page_data;       // PAGE: 1 = data page
+	wire        page_val;        // PAGE: value
 
 	// =========================================================================
 	// Internal Datapath & Status Wires
@@ -173,7 +179,14 @@ module pio_core #(
 	// IMEM Fetch & Store Outputs
 	// imem_ren: from the program counter (halt: the top level gives the port to the loader)
 	assign imem_we    = store_we && !halt;
-	assign imem_waddr = rd_data3[ADDR_W-1:0]; // Verify address register for STORE
+	assign imem_waddr = {dpage, rd_data3[ADDR_W-1:0]}; // STORE address in the data page
+
+	// Data page: PAGE DATA, n sets it (flags are 0 in a bubble or while halted); restart -> START_PAGE
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n)                       dpage <= START_PAGE[0];
+		else if (pc_restart)              dpage <= START_PAGE[0];
+		else if (is_page && page_data)    dpage <= page_val;
+	end
 	assign imem_wdata = {rd_data1, rd_data2}; // Verify data registers for STORE
 
 	// Pin & Ownership Request Outputs
@@ -215,12 +228,13 @@ module pio_core #(
 	wire is_send_d;
 	wire is_recv_d;
 	wire is_mbox_d;
-	reg  [25:0] ctl_q;
+	wire is_page_d;
+	reg  [26:0] ctl_q;
 	always @(posedge clk) begin
-		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d, is_send_d, is_recv_d, is_mbox_d};
+		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d, is_send_d, is_recv_d, is_mbox_d, is_page_d};
 	end
 	// Bubble: every flag reads 0, as the decoder gives for a NOP
-	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s, is_send, is_recv, is_mbox} = exec_valid ? ctl_q : 26'd0;
+	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s, is_send, is_recv, is_mbox, is_page} = exec_valid ? ctl_q : 27'd0;
 
 	instruction_decoder u_dec_s2 (
 		.instr           (instr),
@@ -249,6 +263,9 @@ module pio_core #(
 		.is_mbox         (is_mbox_d),
 		.mbox_core       (),
 		.mbox_out        (),
+		.is_page         (is_page_d),
+		.page_data       (),
+		.page_val        (),
 		.wr_addr         (),
 		.rd_addr1        (),
 		.rd_addr2        (),
@@ -305,7 +322,10 @@ module pio_core #(
 		.is_recv         (),
 		.is_mbox         (),
 		.mbox_core       (mbox_core),
-		.mbox_out        (mbox_out)
+		.mbox_out        (mbox_out),
+		.is_page         (),
+		.page_data       (page_data),
+		.page_val        (page_val)
 	);
 
 	alu u_alu (
@@ -343,7 +363,8 @@ module pio_core #(
 
 	program_counter #(
 		.ADDR_W     (ADDR_W),
-		.START_ADDR (START_ADDR)
+		.START_ADDR (START_ADDR),
+		.START_PAGE (START_PAGE)
 	) u_pc (
 		.clk         (clk),
 		.rst_n       (rst_n),
@@ -356,7 +377,11 @@ module pio_core #(
 		.cond_take   (cond_take),
 		.jmp_addr    (jmp_addr),
 		.pc_e        (pc_e),
-		.fetch_addr  (pc_f),
+		.fetch_addr  (pc_f[ADDR_W-1:0]),
+		.fetch_page  (pc_f[ADDR_W]),
+		.page_e      (page_e),
+		.page_set    (is_page && !page_data),
+		.page_val    (page_val),
 		.fetch_en    (imem_ren),
 		.ir_load     (ir_load),
 		.stack_depth (stack_depth),

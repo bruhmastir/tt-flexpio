@@ -5,7 +5,7 @@
 // Checks: writes on both ports at once, same-address write (port 0 wins),
 // and forwarding of a pending write to a read on either port.
 module tb_imem2p;
-	localparam ADDR_W = 8;
+	localparam ADDR_W = 9;   // 512 words (step 11); the SRAM build needs 9
 `ifdef IMEM_SRAM
 	localparam USE_SRAM = 1;   // IVFLAGS=-DIMEM_SRAM ./run.sh imem2p
 `else

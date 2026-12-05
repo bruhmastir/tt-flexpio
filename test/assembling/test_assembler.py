@@ -104,6 +104,8 @@ def test_other_encodings():
     assert assemble("RECV R5, 1") == [0x7D20]             # 01111 101 001 000 00
     assert assemble("MBOX R7, IN") == [0x5700]            # 01010 111 000 000 00
     assert assemble("MBOX R7, OUT") == [0x5701]           # 01010 111 000 000 01
+    assert assemble("PAGE CODE, 1") == [0x5801]           # 01011 0 00 0000000 1
+    assert assemble("PAGE DATA, 0") == [0x5C00]           # 01011 1 00 0000000 0
     assert assemble("NOP") == [0x0000]
     assert assemble("RET") == [0xC800]
 
@@ -148,6 +150,8 @@ def test_errors():
     expect_error("SEND 8, R1", "out of range")
     expect_error("RECV R1, R2", "not a number")
     expect_error("MBOX R1, BOTH", "unknown direction")
+    expect_error("PAGE CODE, 2", "out of range")
+    expect_error("PAGE STACK, 0", "unknown page kind")
 
 
 if __name__ == "__main__":

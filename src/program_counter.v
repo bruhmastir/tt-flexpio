@@ -1,6 +1,7 @@
 module program_counter #(
 	parameter ADDR_W = 7,         		// Address width: 7 = 128 words, 8 = 256 words (ISA allows up to 8)
-	parameter START_ADDR = 0			// Address to start from when resetting or restarting
+	parameter START_ADDR = 0,			// Address to start from when resetting or restarting
+	parameter START_PAGE = 0			// Page to start in (step 11: core 0 = 0, core 1 = 1)
 ) (
 	input wire clk,
 	input wire rst_n,          			// Active-low reset
@@ -16,7 +17,11 @@ module program_counter #(
 	input wire resume,					// Resume the PC from where it left off
 	input wire is_store,				// STORE: takes 3 cycles (execute, write, refetch pc_e + 1); see store_wait
 	output reg valid_e,					// Whether the instruction register holds a real instruction (not a bubble)
+	input wire page_set,				// PAGE CODE, n in execute: the next taken jump goes to page n
+	input wire page_val,
 	output wire [ADDR_W-1:0] fetch_addr,// Address the memory reads at the next clock edge (combinational)
+	output wire fetch_page,				// Page of fetch_addr (memory address bit ADDR_W)
+	output reg  page_e,					// Page of pc_e (status view)
 	output wire fetch_en,				// Read enable for that address (0: the memory output holds)
 	output wire ir_load,				// Load the memory output into the instruction register at the next edge
 	output reg [ADDR_W-1:0] pc_e,		// Execute stage PC (address of the instruction register)
@@ -39,8 +44,16 @@ module program_counter #(
 	//
 	// Return stack, depth 4, built as a 4-entry shift register (no pointer needed):
 	//   CALL: ret3 <= ret2, ret2 <= ret1, ret1 <= ret0, ret0 <= pc_e + 1   (overflow: the oldest entry is dropped)
-	//   RET:  read ret0, ret0 <= ret1, ret1 <= ret2, ret2 <= ret3, ret3 <= 0   (underflow: returns to address 0)
-	reg [ADDR_W-1:0] ret0, ret1, ret2, ret3;
+	//   RET:  read ret0, ret0 <= ret1, ret1 <= ret2, ret2 <= ret3, ret3 <= 0   (underflow: returns to address 0 of page 0)
+	//
+	// Pages (step 11, 512 words): the memory address is {page, address}; addresses in the ISA stay
+	// 8 bits. fpg is the page of fa (sequential fetch stays in it and wraps 255 -> 0 inside it),
+	// page_e the page of pc_e. PAGE CODE sets the pending page npg; the next TAKEN JMP, CALL, JMPA
+	// or JMPB lands on {npg, target} (a not-taken conditional jump, a STORE's refetch and sequential
+	// fetch keep their page). Return stack entries hold the page, and RET also sets npg to it, so a
+	// later jump stays in the caller's page.
+	reg [ADDR_W:0] ret0, ret1, ret2, ret3;   // {page, address}
+	reg            fpg, npg;
 
 	reg [ADDR_W-1:0] fa;   // Address the memory output shows
 	reg              dv;   // The memory output is on the program's path (0: read fa again)
@@ -57,17 +70,25 @@ module program_counter #(
 
 	// Where a jump class instruction or a STORE continues
 	wire [ADDR_W-1:0] pc_e_next  = pc_e + 1'b1;
-	wire [ADDR_W-1:0] redir_addr = ret_en                           ? ret0
-	                             : (jmp_en || call_en || cond_take) ? jmp_addr
-	                             :                                    pc_e_next;   // JMPA/JMPB not taken, STORE
+	wire              taken      = jmp_en || call_en || cond_take;
+	wire [ADDR_W-1:0] redir_addr = ret_en ? ret0[ADDR_W-1:0]
+	                             : taken  ? jmp_addr
+	                             :          pc_e_next;   // JMPA/JMPB not taken, STORE
+	wire              redir_page = ret_en ? ret0[ADDR_W] : taken ? npg : page_e;
 
 	wire [ADDR_W-1:0] seq_addr    = dv ? fa + 1'b1 : fa;
 	wire [ADDR_W-1:0] resume_addr = valid_e ? pc_e : fa;   // the instruction that had not finished
+	// Resume page: fpg. Whenever pc_e holds a real instruction (valid_e), fpg == page_e: pc_e and its
+	// page are loaded from fa/fpg together, and the jumps that change fpg also clear valid_e.
 
 	assign fetch_addr = restart  ? {START_ADDR[ADDR_W-1:0]}
 	                  : resume   ? resume_addr
 	                  : redirect ? redir_addr
 	                  :            seq_addr;
+	assign fetch_page = restart  ? START_PAGE[0]
+	                  : resume   ? fpg
+	                  : redirect ? redir_page
+	                  :            fpg;
 
 	wire advance = !restart && !resume && !waiting && !redirect && !store_wait;
 	assign fetch_en = restart || resume || (!waiting && !store_wait);
@@ -78,10 +99,13 @@ module program_counter #(
 			fa <= {START_ADDR[ADDR_W-1:0]};        // On reset, start at line 0
 			dv <= 1'b0;
 			pc_e <= {START_ADDR[ADDR_W-1:0]};      // On reset, start at line 0
-			ret0 <= {ADDR_W{1'b0}};
-			ret1 <= {ADDR_W{1'b0}};
-			ret2 <= {ADDR_W{1'b0}};
-			ret3 <= {ADDR_W{1'b0}};
+			ret0 <= {(ADDR_W+1){1'b0}};
+			ret1 <= {(ADDR_W+1){1'b0}};
+			ret2 <= {(ADDR_W+1){1'b0}};
+			ret3 <= {(ADDR_W+1){1'b0}};
+			fpg     <= START_PAGE[0];
+			npg     <= START_PAGE[0];
+			page_e  <= START_PAGE[0];
 			valid_e <= 1'b0;
 			store_wait <= 1'b0;
 			stack_depth <= 3'd0;
@@ -91,15 +115,18 @@ module program_counter #(
 				fa      <= {START_ADDR[ADDR_W-1:0]};   // On restart, start at line 0 (read this cycle)
 				dv      <= 1'b1;
 				pc_e    <= {START_ADDR[ADDR_W-1:0]};
+				fpg     <= START_PAGE[0];
+				npg     <= START_PAGE[0];
+				page_e  <= START_PAGE[0];
 				valid_e <= 1'b0;
 				store_wait <= 1'b0;
 				// Restart = run the program from the top. Clear the return stack and the stall unit
 				// so nothing from the old run leaks in (e.g. a stray RET). Registers and pin states
 				// are kept on purpose (pins don't glitch, registers can carry data across a restart).
-				ret0 <= {ADDR_W{1'b0}};
-				ret1 <= {ADDR_W{1'b0}};
-				ret2 <= {ADDR_W{1'b0}};
-				ret3 <= {ADDR_W{1'b0}};
+				ret0 <= {(ADDR_W+1){1'b0}};
+				ret1 <= {(ADDR_W+1){1'b0}};
+				ret2 <= {(ADDR_W+1){1'b0}};
+				ret3 <= {(ADDR_W+1){1'b0}};
 				stack_depth <= 3'd0;
 			end else if (resume) begin
 				fa      <= resume_addr;   // read again: the loader may have changed it
@@ -107,8 +134,10 @@ module program_counter #(
 				valid_e <= 1'b0;
 				store_wait <= 1'b0;       // a STORE's write has landed by now
 			end else if (!waiting) begin
+				if (page_set) npg <= page_val;   // PAGE CODE (1 cycle, never a jump or STORE)
 				if (redirect) begin // If executing instruction was a jump or a store
 					fa      <= redir_addr;
+					fpg     <= redir_page;
 					dv      <= 1'b1;
 					valid_e <= 1'b0;
 					store_wait <= is_store;
@@ -116,19 +145,21 @@ module program_counter #(
 						ret3 <= ret2;
 						ret2 <= ret1;
 						ret1 <= ret0;
-						ret0 <= pc_e_next; // Return address is the next instruction after the CALL
+						ret0 <= {page_e, pc_e_next}; // Return address is the next instruction after the CALL
 						stack_depth <= (stack_depth < 3'd4) ? stack_depth + 1'b1 : stack_depth; // Don't overflow stack depth counter
 					end else if (ret_en) begin         // RET: pop return address
+						npg  <= ret0[ADDR_W];   // later jumps stay in the caller's page
 						ret0 <= ret1;
 						ret1 <= ret2;
 						ret2 <= ret3;
-						ret3 <= {ADDR_W{1'b0}};
+						ret3 <= {(ADDR_W+1){1'b0}};
 						stack_depth <= (stack_depth > 0) ? stack_depth - 1'b1 : stack_depth; // Don't underflow stack depth counter
 					end
 				end else if (store_wait) begin
 					store_wait <= 1'b0;   // write cycle: the port is busy, the output holds
 				end else begin
 					pc_e    <= fa;        // the memory output moves into the instruction register
+					page_e  <= fpg;
 					valid_e <= dv;
 					fa      <= seq_addr;
 					dv      <= 1'b1;

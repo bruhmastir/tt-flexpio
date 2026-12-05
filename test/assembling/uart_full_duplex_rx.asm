@@ -1,7 +1,8 @@
 ; FlexPIO example: full-duplex UART bridge on two cores, 115200 baud 8N1 at 60 MHz.
+; This file: core 0 (page 0), see uart_full_duplex_tx.asm for core 1 (page 1).
 ; Core 0 only receives (RX on pin 1) and passes each byte to core 1 through the mailbox;
 ; core 1 only transmits (TX on pin 4, owned by core 1). Load with pin owners = 0x10 and both
-; cores enabled. Assemble:  python3 assembler.py uart_full_duplex.asm uart_full_duplex.hex
+; cores enabled. Load this at page 0 and uart_full_duplex_tx.asm at page 1.
 ;
 ; Unlike uart_echo.asm (one core: it cannot listen while it sends), core 0 is back at its WAIT
 ; half a bit before the next start bit can come, so bytes can arrive back to back. The 2-deep
@@ -29,17 +30,3 @@ rx_lp:  WAIT  R4, R5            ; start bit
                                 ; last data bit is still on the line, and a 0 there is no start bit
         SEND  1, R1             ; to the transmitter (stalls only if 2 bytes are already queued)
         JMP   rx_lp
-
-; ---- core 1: transmitter ----
-        .org  0x80
-        LDI   R6, 0x02
-        LDI   R7, 0x09
-        RATE  R6, R7
-        OUT_I 1, 0x10           ; TX idles high
-tx_lp:  RECV  R1, 0             ; wait for a byte from core 0
-        OUT_I 0, 0x10           ; start bit
-        DELAY 519
-        OUT_S R1, TX, 8
-        OUT_I 1, 0x10           ; stop bit
-        DELAY 518
-        JMP   tx_lp
