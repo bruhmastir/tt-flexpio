@@ -6,7 +6,7 @@ This file is used to generate the project datasheet.
 
 FlexPIO is a small programmable I/O processor with two cores. Instead of hard-wiring one protocol, each core runs a short program
 (the cores share 512 16-bit words, 256 each by default) that drives and samples the 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
-The same chip can speak UART, SPI, I2C, low-speed USB (transmit) or a custom protocol, chosen after fabrication by loading a different program.
+The same chip can speak UART, SPI, I2C, PS/2, SWD, low-speed USB (transmit) or a custom protocol, chosen after fabrication by loading a different program.
 The cores run side by side (for example a UART receiver and a transmitter at once) and pass bytes to each other through mailboxes.
 
 **Each core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
@@ -88,9 +88,13 @@ All of these are in `test/assembling/`, and each has a cocotb test that runs it:
 | `spi_read.asm` | 3-wire SPI: one SIO line wired to pins 0 and 2 | 0 SIO out, 1 SCK, 2 SIO in, 3 CS |
 | `i2c_rw.asm` | I2C master, about 375 kHz, with clock stretching: write then read device `0x50` | 0 SDA, 1 SCL (open-drain) |
 | `uart_full_duplex_rx.asm` + `uart_full_duplex_tx.asm` | full-duplex UART bridge on both cores: core 0 receives, hands each byte to core 1 through the mailbox, core 1 transmits | 1 RX (core 0), 4 TX (core 1) |
-| `usb_ls_tx.asm` + `usb_ls_packet.asm` | low-speed USB (1.5 Mbit/s) transmit: core 1 builds a DATA0 packet and its CRC16, core 0 does NRZI, bit stuffing and end of packet | 0 D+, 1 D- |
+| `usb_ls_tx.asm` + `usb_ls_packet.asm` | low-speed USB (1.5 Mbit/s) transmit: core 1 builds a data packet and its CRC16, core 0 does NRZI, bit stuffing and end of packet. `usb_packet.py` makes core 1's program for any payload; reload core 1 alone for each packet | 0 D+, 1 D- |
+| `spi_modes.asm` | SPI master in firmware, modes 0-3, full duplex | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
+| `ps2_rx.asm` | PS/2 host receive (keyboard), parity and framing checks, results stored in memory from `0xF0` | 0 DATA, 1 CLK |
+| `swd_read.asm` | SWD host: reads an Arm target's debug port ID | 0 SWDIO, 1 SWCLK |
 
 Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.hex`, then load the hex words as above.
+`docs/demo.md` and `test/host/flexpio_host.py` show how to run every example from the demo board's RP2350 in MicroPython.
 
 **Quick test with UART echo.**
 1. Load `uart_echo.asm`.
@@ -112,3 +116,4 @@ For the examples:
 - **UART:** a 3.3 V USB-serial adapter.
 - **SPI:** any SPI mode-0 device, such as an SPI flash or a sensor. A 3-wire device needs pins 0 and 2 tied to its SIO line.
 - **I2C:** any I2C device, plus pull-up resistors on SDA and SCL (for example 4.7 kΩ to 3.3 V).
+- **PS/2:** a keyboard and a 5 V to 3.3 V level shifter. **SWD:** any Arm Cortex-M board. **USB:** a logic or USB analyser on D+/D-.

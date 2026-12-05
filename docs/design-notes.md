@@ -233,6 +233,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-05, Claude (user asked for a second version to compare in GDS): wrote variant B on branch `dual-core-dec2` (decode in stage 2, registered control flags in `pio_core.v`); tested both builds and benches, mutation-checked.
   - 2026-12-05, Claude: analysed variant A's GDS reports (top setup paths mapped to RTL with the netlist, low-hold endpoints against setup slack); proposed and wrote the two-step forwarding in `imem.v` and the `tb_imem2p` held-output cases on both branches, field outputs straight from the instruction register in variant B; set density 60 and hold margins 0.05 as the user asked.
   - 2026-12-05, Claude: compared the GDS runs of both variants with the fix; merged variant B into `dual-core` after the user chose it.
+  - 2026-12-05, Claude (user asked Claude to build everything left): `test_random_programs` (constrained-random programs against a Python model, registers and exact cycle counts; 4 of 4 RTL mutations caught); `spi_modes.asm` + `test_spi_modes`; `ps2_rx.asm` + `test_ps2_rx`; `swd_read.asm` + `test_swd_read` (6 of 6 program mutations caught across PS/2 and SWD); `usb_packet.py`, core 0 looping for the next packet, `test_usb_host_payload`; `test/host/flexpio_host.py` and `docs/demo.md` (untested on hardware); the pipeline wording in the spec section; README, `info.md`.
   - 2026-12-05, Claude (user asked for both the docs and a stretch goal): the low-speed USB transmit demo (`usb_ls_tx.asm`, `usb_ls_packet.asm`, `test_usb_ls_tx` with its own NRZI/unstuff decoder and a reference CRC-16/USB; 6 of 6 program mutations caught); wrote `docs/isa.md`; updated README (status, config registers, status pages, examples, hardening table, file list) and `info.md`; read the step 8 GDS result.
   - 2026-12-05, Claude (user asked Claude to plan and build the next step): built step 8 (page write masks, write priority, sticky fault/collision flags and their config registers, status bits) and the deadlock test; mutation-checked; read the step 11 GDS result.
   - 2026-12-05, Claude (user approved the paging draft and asked Claude to build it): wrote step 11 (512x16 macro, pages in `program_counter.v`, `PAGE`, data page, loader page bit, core 1 in page 1, status bits, flow config), moved the tests to page 1, added two paging tests, mutation-checked.
@@ -424,16 +425,18 @@ Merge only if v2 passes GDS, the gate-level test and the full test suite (checkp
 - **No case stalls a core.** Stalling on the other core's memory access would make one program's timing depend on the other.
 - **Timing watch:** the bypass mux sits before the instruction register. Check it in the first GDS run.
 
-### 2-stage pipeline (fetch, execute)
+### Pipeline (fetch, execute; spec 2026-12-03, as built after step 10)
+
+As built, the pipeline is fetch (the SRAM registers the address), an instruction register holding the word and its registered decode flags (step 10), then execute. The instruction register sits where the spec's fetch/execute boundary was, so a program still sees two stages: every cost below is the same as in the 2-stage spec, and a taken jump still loses exactly one fetch.
 - **Fetch:** the core always fetches PC + 1.
 - **Jump-type instructions** (`JMP`, `CALL`, `RET`, `JMPA`, `JMPB`) **always take 2 cycles, taken or not.** Everything else takes 1 cycle (plus any stall).
   - So timing never depends on data: both sides of a branch cost the same.
   - A loop with an unknown number of turns is still exact per turn. To line up with outside events, use `WAIT` (about 1 cycle late), not a polling loop (up to one loop length late, at least 3 cycles: `IN_P` + jump).
 - **`STORE`** takes 3 cycles (changed from 2 in step 9, 2026-12-05): execute, write (the registered write uses the core's own port, whose fetch is lost), refetch `pc_e + 1`.
 - **No dynamic branch prediction:** it would make timing depend on history and break cycle-exact programs.
-- **No more than 2 stages:** the pads limit the useful clock to about 60-66 MHz, so a shorter cycle buys nothing.
+- **No more than 2 program-visible stages:** the pads limit the useful clock to about 60-66 MHz, so a shorter cycle buys nothing.
   - Extra stages would add jump penalties and data hazards for no speed gain.
-  - 2 stages already take the memory read out of the execute path, which was the timing problem.
+  - 2 stages already take the memory read out of the execute path, which was the timing problem. Step 10's instruction register (registered decode) is a timing register inside this structure, not a third stage: it adds no jump penalty and no hazard.
 - **No data hazards:** registers are read and written in the same (execute) stage.
 - **Instruction register (step 10, 2026-12-05):** the memory output is decoded in its own stage: the control flags are registered with a 16-bit instruction register (variant B, chosen by the user), and execute starts from those flops. The fetch address goes straight from the next-address logic into the SRAM (the macro registers it itself), so a jump still reaches its target one cycle later and every cost above is unchanged. See the step 10 section.
 - **Stalls** (`DELAY`, `WAIT`, serial, `RECV`, `SEND`) freeze both stages.
@@ -728,6 +731,14 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
 - **Tricks forced by the ISA:** no shift-right, so the bit under test is picked by a mask that doubles (`ADD`) and reaches 0 after bit 7 (the byte-done test); the ones counter is a register that doubles on each 1, so "six 1s" is `JMPA BIT1 6`; the CRC runs non-reflected (polynomial 0x8005, shifting left) over the bits in send order, and each inverted CRC byte is bit-reversed so it goes out from bit 15 down, which equals the usual reflected CRC-16/USB sent little-endian.
 - **Test (`test_usb_ls_tx`):** decodes the pins independently: every line change on the 40-cycle grid from the first K, NRZI, stuffed bits must be 0 (exactly 2 in this packet: one at the end of `FC`, one inside `FF`), EOP = SE0, SE0, J, then release, and the bytes equal SYNC, PID, payload and `crc16_usb(payload)` (the reference is itself checked against the standard check value 0xB4C8). Mutations caught: bit period off by one in the normal and next-byte paths, no stuffing, a short EOP, a wrong polynomial, the CRC not inverted.
 - **Limits:** transmit only; the payload is fixed by the program (it could come from the host through a third core or a mailbox protocol). A real bus also needs a device pull-up on D- (1.5 kΩ) and a 3.3 V connection; not tried on hardware.
+
+## Verification and protocol additions (2026-12-05)
+
+- **Constrained-random programs (`test_random_programs`):** each program loads every register with a random value, then runs a weighted random mix of `LDI`, `MOV`, all ALU ops, `DELAY` 1-6, forward `JMPA`/`JMPB` (random register, condition and bit; the skipped block is random ALU ops, so taken and not-taken both matter), `JMP` and `CALL`s to random subroutines. A Python model computes the registers and the exact cycle count between two `OUT_I` edges; the test compares all 7 registers through the debug view. Default 12 programs (about 1,000 words), `RAND_SEED`/`RAND_PROGS` to change; a failure prints the program. Caught: `<` as `<=`, `>=` as `>`, `SUB` operands swapped, `OR` as `XOR`. Not covered yet: pins, stalls, `STORE`, pages, the second core (the directed tests cover those).
+- **SPI modes 0-3 (`spi_modes.asm`):** bit-banged clock, so polarity and phase are free. The slave model samples only on the mode's sampling edge and shifts on the other, checks SCK idles at CPOL at both CS edges and MOSI is stable 2 cycles before each sampling edge. One mutation survives and is equivalent: in CPHA 1, setting MOSI before the leading edge instead of after it still meets the trailing-edge sample.
+- **PS/2 receive (`ps2_rx.asm`):** `WAIT` on CLK does all timing, so any device clock works; the bit is set without a branch (`SUB R7, R0, bit` gives 0x00/0xFF, then `AND` with the mask). Results go to memory with `STORE` (the core cannot read memory, but the host can), which makes `STORE` a data log.
+- **SWD (`swd_read.asm`):** line reset, request 0xA5 (read DPIDR), turnarounds both ways, ACK, 32 data bits, parity. The target model fails the test if the chip drives SWDIO at any time during the target phase.
+- **USB packets from the host (`usb_packet.py`):** the payload must be immediates (no load from memory), so the host generates core 1's program and reloads core 1 alone (nibble loader) while core 0, the line coder, waits in `RECV`. The test checks the generator reproduces `usb_ls_packet.asm` word for word, and sends a zero-length DATA1 (CRC 0000), eight 0xFF bytes (12 stuffed bits) and a random payload.
 
 ## Change log
 

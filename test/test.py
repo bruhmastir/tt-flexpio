@@ -193,6 +193,13 @@ class Host:
         await self.set_load(0)
         return await self.read_word()
 
+    async def read_mem(self, addr, n=1, page=0):
+        """Halted: read n words of instruction memory from addr of `page`."""
+        await self.set_load(1, page=page)
+        await self.send_byte(addr)
+        await self.set_load(0)
+        return [await self.read_word() for _ in range(n)]
+
     async def run(self, view=V_PC, reg=0, resume=0):
         """Pick the debug view while still halted, then release HALT."""
         await self.set_view(view, reg)
@@ -2144,6 +2151,68 @@ def crc16_usb(data):
     return crc ^ 0xFFFF
 
 
+async def usb_capture(h, limit=8000):
+    """Record (D+, D-) per clock from now until the lines are released after a packet."""
+    line, seen = [], False
+    for _ in range(limit):
+        await h.clks(1)
+        p = h.pad()
+        line.append(p[7] + p[6])
+        seen = seen or line[-1] == "10"
+        if seen and line[-1] == "zz":
+            break
+    return line
+
+
+def usb_check(h, line, pid, payload, stuffed, tag):
+    """Decode one captured packet on its own and check it against SYNC, pid, payload, CRC16."""
+    h.check(f"{tag}: D+/D- released after the packet", int(line[-1] == "zz"), 1)
+    start_t = next(i for i, s in enumerate(line) if s == "10")     # first K: SYNC starts
+    h.check(f"{tag}: idle J before the packet", int(all(s == "01" for s in line[start_t - 20:start_t])), 1)
+    bad_edges = [t - start_t for t in range(start_t + 1, len(line))
+                 if line[t] != line[t - 1] and (t - start_t) % 40]
+    h.check(f"{tag}: every line change on the 40-cycle bit grid", len(bad_edges), 0)
+    states = [line[start_t + 40 * k + 20] for k in range((len(line) - start_t) // 40)]
+    bits, prev, ones, stuff_errs, n_stuffed, k = [], "01", 0, 0, 0, 0
+    while k < len(states) and states[k] in ("01", "10"):
+        bit = int(states[k] == prev)
+        prev = states[k]
+        if ones == 6:                         # stuffed bit: must be 0, and is dropped
+            stuff_errs += bit
+            n_stuffed += 1
+            ones = 0
+        else:
+            bits.append(bit)
+            ones = ones + 1 if bit else 0
+        k += 1
+    h.check(f"{tag}: EOP: SE0, SE0, J", int(states[k:k + 3] == ["00", "00", "01"]), 1)
+    h.check(f"{tag}: stuffed bits are all 0", stuff_errs, 0)
+    h.check(f"{tag}: stuffed bits", n_stuffed, stuffed)
+    h.check(f"{tag}: whole bytes", len(bits) % 8, 0)
+    got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, len(bits) - 7, 8)]
+    crc = crc16_usb(bytes(payload))
+    want = [0x80, pid] + list(payload) + [crc & 0xFF, crc >> 8]
+    h.dut._log.info(f"{tag}: bytes on the wire: " + " ".join(f"{b:02X}" for b in got))
+    h.check(f"{tag}: byte count", len(got), len(want))
+    for i, (g, w) in enumerate(zip(got, want)):
+        h.check(f"{tag}: byte {i}", g, w)
+
+
+def usb_stuff_count(pid, payload):
+    """Stuffed bits the packet needs (an independent count, from the bit stream)."""
+    crc = crc16_usb(bytes(payload))
+    n = ones = 0
+    for b in [0x80, pid] + list(payload) + [crc & 0xFF, crc >> 8]:
+        for k in range(8):
+            if (b >> k) & 1:
+                ones += 1
+                if ones == 6:
+                    n, ones = n + 1, 0
+            else:
+                ones = 0
+    return n
+
+
 @cocotb.test()
 async def test_usb_ls_tx(dut):
     h = await start(dut)
@@ -2153,46 +2222,431 @@ async def test_usb_ls_tx(dut):
     await h.load(assemble_file("usb_ls_packet.asm"), page=1)
     await h.write_config(0x00, 0x03)          # both cores enabled; all pins stay with core 0
     await h.run()
+    usb_check(h, await usb_capture(h), 0xC3, [0xFC, 0xFF, 0x48], 2, "DATA0 FC FF 48")
+    h.check("stuff count model agrees (FC ends with six 1s, FF has eight)",
+            usb_stuff_count(0xC3, [0xFC, 0xFF, 0x48]), 2)
+    h.summary()
 
-    line = []                                 # (D+, D-) per clock
-    for _ in range(8000):
-        await h.clks(1)
-        p = h.pad()
-        line.append(p[7] + p[6])
-        if len(line) > 50 and line[-1] == "zz" and "01" in line:
-            break
-    h.check("D+/D- released after the packet", int(line[-1] == "zz"), 1)
-    start_t = next(i for i, s in enumerate(line) if s == "10")     # first K: SYNC starts
-    h.check("idle J before the packet", int(all(s == "01" for s in line[start_t - 20:start_t])), 1)
-    bad_edges = [t - start_t for t in range(start_t + 1, len(line))
-                 if line[t] != line[t - 1] and (t - start_t) % 40]
-    h.check("every line change on the 40-cycle bit grid", len(bad_edges), 0)
 
-    states = [line[start_t + 40 * k + 20] for k in range((len(line) - start_t) // 40)]
-    bits, prev, ones, stuff_errs, stuffed = [], "01", 0, 0, 0
-    k = 0
-    while k < len(states) and states[k] in ("01", "10"):
-        bit = int(states[k] == prev)
-        prev = states[k]
-        if ones == 6:                         # stuffed bit: must be 0, and is dropped
-            stuff_errs += bit
-            stuffed += 1
-            ones = 0
+# --------------------------------------------------------------------------------------------------
+# USB packets chosen by the host: usb_packet.py writes core 1's program for any PID and payload.
+# Core 0 (the line coder) keeps running; the host reloads only core 1 (one-core halt, nibbles on
+# ui[3:0]) for each packet. Checks the generator reproduces usb_ls_packet.asm, then sends an empty
+# DATA1, a full 8-byte DATA0 of 0xFF (stuffing in every byte) and a random 8-byte payload.
+# --------------------------------------------------------------------------------------------------
+@cocotb.test()
+async def test_usb_host_payload(dut):
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "assembling"))
+    from usb_packet import packet_asm
+    h = await start(dut)
+    h.check("generator reproduces usb_ls_packet.asm",
+            int(assemble(packet_asm(0xC3, [0xFC, 0xFF, 0x48])) == assemble_file("usb_ls_packet.asm")), 1)
+    rng = random.Random(int(os.environ.get("RAND_SEED", "1")))
+    packets = [(0x4B, []), (0xC3, [0xFF] * 8), (0x4B, [rng.randint(0, 255) for _ in range(8)])]
+    await h.set_halt(1)
+    await h.load(assemble_file("usb_ls_tx.asm"))
+    await h.load(assemble(packet_asm(*packets[0])), page=1)
+    await h.write_config(0x00, 0x03)
+    await h.run()
+    for n, (pid, payload) in enumerate(packets):
+        if n:
+            await h.set_halt(1, core=1)           # core 0 keeps running, waiting in RECV
+            await h.load(assemble(packet_asm(pid, payload)), page=1)
+            h.set_resume(0)
+            await h.set_halt(0)
+        tag = f"packet {n} (PID {pid:02X}, {len(payload)} bytes)"
+        usb_check(h, await usb_capture(h, 12000), pid, payload, usb_stuff_count(pid, payload), tag)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Randomized programs against a Python model of the core (constrained random). Each program starts
+# by loading every register with a random value, then runs a random mix of LDI, MOV, every ALU op,
+# DELAY, forward JMPA/JMPB with random registers and conditions (taken or not), JMP, and CALLs to
+# random subroutines; then it stops in a loop. Pin 0 goes low at the start and high at the end, so
+# the host measures the exact cycle count; the model predicts it (every jump 2 cycles, DELAY n
+# cycles). Afterwards every register is read through the debug view and compared.
+# Seed: RAND_SEED (default 1), programs: RAND_PROGS (default 12). The seed is logged.
+# --------------------------------------------------------------------------------------------------
+import random  # noqa: E402
+
+ALU_OPS = {"XOR": lambda a, b: a ^ b, "ADD": lambda a, b: (a + b) & 0xFF, "SUB": lambda a, b: (a - b) & 0xFF,
+           "AND": lambda a, b: a & b, "OR": lambda a, b: a | b}
+
+
+def random_program(rng, n_main=40, n_subs=3):
+    """Returns (asm text, list of instruction tuples) for one random program."""
+    r = lambda lo=0: rng.randint(lo, 7)  # noqa: E731
+    main, subs = [], []
+    for k in range(n_subs):
+        body = [("ALU", rng.choice(list(ALU_OPS)), r(1), r(), r()) for _ in range(rng.randint(1, 4))]
+        subs.append((f"sub{k}", body))
+    i, label_n = 0, 0
+    while i < n_main:
+        kind = rng.choices(["LDI", "MOV", "ALU", "NOT", "DELAY", "JMPA", "JMPB", "JMP", "CALL"],
+                           [3, 2, 8, 1, 1, 2, 2, 1, 1])[0]
+        if kind == "LDI":
+            main.append(("LDI", r(1), rng.randint(0, 255)))
+        elif kind == "MOV":
+            main.append(("MOV", r(1), r()))
+        elif kind == "ALU":
+            main.append(("ALU", rng.choice(list(ALU_OPS)), r(1), r(), r()))
+        elif kind == "NOT":
+            main.append(("NOT", r(1), r()))
+        elif kind == "DELAY":
+            main.append(("DELAY", rng.randint(1, 6)))
+        elif kind in ("JMPA", "JMPB", "JMP"):
+            lab = f"L{label_n}"
+            label_n += 1
+            if kind == "JMPA":
+                cond = rng.choice(["EQZ", "NEZ", "BIT1", "BIT0"])
+                main.append(("LDI", 7, lab))
+                main.append(("JMPA", r(), cond, rng.randint(0, 7), lab))
+            elif kind == "JMPB":
+                main.append(("LDI", 7, lab))
+                main.append(("JMPB", r(), r(), rng.choice(["EQ", "NE", "LT", "GE"]), lab))
+            else:
+                main.append(("JMP", lab))
+            for _ in range(rng.randint(1, 3)):          # skipped when the jump is taken
+                main.append(("ALU", rng.choice(list(ALU_OPS)), r(1), r(), r()))
+            main.append(("LABEL", lab))
         else:
-            bits.append(bit)
-            ones = ones + 1 if bit else 0
-        k += 1
-    eop = states[k:k + 3]
-    h.check("EOP: SE0, SE0, J", int(eop == ["00", "00", "01"]), 1)
-    h.check("stuffed bits are all 0", stuff_errs, 0)
-    h.check("stuffed bits (FC ends with six 1s, FF has eight)", stuffed, 2)
-    h.check("whole bytes", len(bits) % 8, 0)
-    got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, len(bits) - 7, 8)]
-    payload = [0xFC, 0xFF, 0x48]
-    crc = crc16_usb(bytes(payload))
-    want = [0x80, 0xC3] + payload + [crc & 0xFF, crc >> 8]
-    dut._log.info("bytes on the wire: " + " ".join(f"{b:02X}" for b in got))
-    h.check("byte count", len(got), len(want))
-    for i, (g, w) in enumerate(zip(got, want)):
-        h.check(f"byte {i}", g, w)
+            main.append(("CALL", rng.choice(subs)[0]))
+        i += 1
+
+    lines = ["        OUT_I 1, 0x01", "        OUT_I 0, 0x01        ; start: pin 0 low"]
+    init = [rng.randint(0, 255) for _ in range(8)]
+    for k in range(1, 8):
+        lines.append(f"        LDI   R{k}, {init[k]}")
+
+    def text(ins):
+        t = ins[0]
+        if t == "LDI":
+            return f"LDI   R{ins[1]}, {ins[2]}"
+        if t == "MOV":
+            return f"MOV   R{ins[1]}, R{ins[2]}"
+        if t == "ALU":
+            return f"{ins[1]:<5} R{ins[2]}, R{ins[3]}, R{ins[4]}"
+        if t == "NOT":
+            return f"NOT   R{ins[1]}, R{ins[2]}"
+        if t == "DELAY":
+            return f"DELAY {ins[1]}"
+        if t == "JMPA":
+            bit = f" {ins[3]}" if ins[2] in ("BIT1", "BIT0") else ""
+            return f"JMPA  R7, R{ins[1]}, {ins[2]}{bit}"
+        if t == "JMPB":
+            return f"JMPB  R7, R{ins[1]}, R{ins[2]}, {ins[3]}"
+        if t == "JMP":
+            return f"JMP   {ins[1]}"
+        if t == "CALL":
+            return f"CALL  {ins[1]}"
+        raise ValueError(t)
+
+    for ins in main:
+        lines.append(f"{ins[1]}:" if ins[0] == "LABEL" else "        " + text(ins))
+    lines += ["        OUT_I 1, 0x01        ; end: pin 0 high", "end:    JMP   end"]
+    for name, body in subs:
+        lines.append(f"{name}:")
+        lines += ["        " + text(b) for b in body] + ["        RET"]
+    return "\n".join(lines) + "\n", init, main, dict(subs)
+
+
+def label_addresses(asm):
+    """Every line of a random program is one word, except labels."""
+    addr, out = 0, {}
+    for line in asm.splitlines():
+        t = line.split(";")[0].strip()
+        if not t:
+            continue
+        if t.endswith(":"):
+            out[t[:-1]] = addr
+        else:
+            if ":" in t:
+                out[t.split(":")[0]] = addr
+            addr += 1
+    return out
+
+
+def model_run(init, main, subs, addr):
+    """Registers and cycle count between the two pin edges (OUT_I to OUT_I)."""
+    R = list(init)
+    R[0] = 0
+    cyc = 7                                             # the 7 LDIs after the start edge
+
+    def wr(d, v):
+        if d:
+            R[d] = v & 0xFF
+
+    def step(ins):
+        nonlocal cyc
+        t = ins[0]
+        if t == "LDI":
+            wr(ins[1], addr[ins[2]] if isinstance(ins[2], str) else ins[2])
+        elif t == "MOV":
+            wr(ins[1], R[ins[2]])
+        elif t == "ALU":
+            wr(ins[2], ALU_OPS[ins[1]](R[ins[3]], R[ins[4]]))
+        elif t == "NOT":
+            wr(ins[1], ~R[ins[2]])
+        cyc += ins[1] if t == "DELAY" else 1
+
+    labels = {ins[1]: k for k, ins in enumerate(main) if ins[0] == "LABEL"}
+    pc = 0
+    while pc < len(main):
+        ins = main[pc]
+        t = ins[0]
+        if t == "JMPA":
+            v = R[ins[1]]
+            ok = {"EQZ": v == 0, "NEZ": v != 0, "BIT1": (v >> ins[3]) & 1 == 1,
+                  "BIT0": (v >> ins[3]) & 1 == 0}[ins[2]]
+            cyc += 2
+            if ok:
+                pc = labels[ins[4]]
+        elif t == "JMPB":
+            a, b = R[ins[1]], R[ins[2]]
+            ok = {"EQ": a == b, "NE": a != b, "LT": a < b, "GE": a >= b}[ins[3]]
+            cyc += 2
+            if ok:
+                pc = labels[ins[4]]
+        elif t == "JMP":
+            cyc += 2
+            pc = labels[ins[1]]
+        elif t == "CALL":
+            cyc += 2
+            for b in subs[ins[1]]:
+                step(b)
+            cyc += 2                                     # RET
+        elif t != "LABEL":
+            step(ins)
+        pc += 1
+    return R, cyc + 1
+
+
+@cocotb.test()
+async def test_random_programs(dut):
+    seed = int(os.environ.get("RAND_SEED", "1"))
+    n = int(os.environ.get("RAND_PROGS", "12"))
+    dut._log.info(f"RAND_SEED={seed} RAND_PROGS={n}")
+    rng = random.Random(seed)
+    h = await start(dut)
+    stats = {"taken": 0, "words": 0}
+    for p in range(n):
+        asm, init, main, subs = random_program(rng)
+        words = assemble(asm)
+        addr = label_addresses(asm)
+        exp_regs, exp_cyc = model_run(init, main, subs, addr)
+        stats["words"] += len(words)
+        await h.set_halt(1)
+        await h.load(words, verify=False)
+        await h.run()
+        await h.wait_for(lambda: h.pad_bit(0) == "0", 200, "start edge")
+        cyc = await h.wait_for(lambda: h.pad_bit(0) == "1", 3000, "end edge")
+        h.check(f"program {p}: cycles ({len(words)} words)", cyc, exp_cyc, width=16)
+        for k in range(1, 8):
+            got = await view_core(h, 0, V_REG, k)
+            h.check(f"program {p}: R{k}", got, exp_regs[k])
+        if h.errors:
+            dut._log.error("failing program:\n" + asm)
+            break
+    dut._log.info(f"{n} programs, {stats['words']} words in all")
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# SPI modes 0-3 in firmware (spi_modes.asm, full duplex). The slave model follows the mode strictly:
+# CPHA 0 samples MOSI on the leading edge and shifts MISO on the trailing edge (first bit at CS
+# fall); CPHA 1 shifts on the leading edge and samples on the trailing edge. It also checks the SCK
+# idle level at both CS edges, 8 clock pulses, and that MOSI is stable for 2 cycles before each
+# sampling edge.
+# --------------------------------------------------------------------------------------------------
+async def spi_mode_slave(h, cpol, cpha, reply, log, stop):
+    idle = str(cpol)
+    out = [(reply >> (7 - k)) & 1 for k in range(8)]
+    got, lead, trail, nxt, unstable = 0, 0, 0, 0, 0
+    prev_sck, prev_cs, mosi_hist = idle, "1", ["0", "0", "0"]
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, mosi = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
+        if cs != prev_cs and {cs, prev_cs} == {"0", "1"}:
+            log.setdefault("sck_at_cs", []).append(sck)
+            if cs == "0" and cpha == 0:
+                h.set_uio_bit(2, out[0])
+                nxt = 1
+        if cs == "0" and sck != prev_sck:
+            leading = prev_sck == idle
+            lead += leading
+            trail += not leading
+            sample = leading if cpha == 0 else not leading
+            if sample:
+                if len(set(mosi_hist[-2:] + [mosi])) != 1:
+                    unstable += 1
+                got = (got << 1) | (mosi == "1")
+            elif nxt < 8:
+                h.set_uio_bit(2, out[nxt])
+                nxt += 1
+        mosi_hist.append(mosi)
+        prev_sck, prev_cs = sck, cs
+    log.update(got=got, lead=lead, trail=trail, unstable=unstable)
+
+
+@cocotb.test()
+async def test_spi_modes(dut):
+    h = await start(dut)
+    src = open(os.path.join(os.path.dirname(__file__), "assembling", "spi_modes.asm")).read()
+    for mode, reply in ((0, 0x3C), (1, 0x96), (2, 0x5A), (3, 0xC1)):
+        cpol, cpha = mode >> 1, mode & 1
+        prog = assemble(src.replace(".equ IDLE, 0", f".equ IDLE, {2 * cpol}")
+                           .replace(".equ PHASE, 0", f".equ PHASE, {cpha}"))
+        h.set_uio_bit(2, 0)
+        await h.set_halt(1)
+        await h.load(prog)
+        log, stop = {}, [False]
+        slave = cocotb.start_soon(spi_mode_slave(h, cpol, cpha, reply, log, stop))
+        await h.run(V_PC)
+        park = next(i for i, w in enumerate(prog) if w >> 11 == 0b11010 and (w & 0xFF) == i)
+        await h.wait_for(lambda: h.uo() == park, 5000, "program reaches park")
+        await h.clks(10)
+        stop[0] = True
+        await slave
+        h.check(f"mode {mode}: slave received 0xA5", log["got"], 0xA5)
+        h.check(f"mode {mode}: 8 leading and 8 trailing edges", log["lead"] * 16 + log["trail"], 8 * 16 + 8)
+        h.check(f"mode {mode}: SCK at idle ({cpol}) at CS fall and rise",
+                int(log.get("sck_at_cs") == [str(cpol)] * 2), 1)
+        h.check(f"mode {mode}: MOSI stable before every sampling edge", log["unstable"], 0)
+        await h.set_view(V_REG, 2)
+        h.check(f"mode {mode}: R2 = slave reply", h.uo(), reply)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# PS/2 receive (ps2_rx.asm). The host model is a PS/2 device: it drives DATA and CLK (open-drain:
+# the chip must never drive either pin), DATA changes in the middle of the CLK-high phase, the
+# chip reads on the falling edge. Four frames, one with a wrong parity bit and one with a bad stop
+# bit; the program stores {errors, byte} per frame from 0xF0, read back through the loader.
+# The clock is fast here (200 cycles per bit) to keep the simulation short; WAIT does the timing.
+# --------------------------------------------------------------------------------------------------
+async def ps2_send(h, byte, half=100, parity_ok=True, stop=1):
+    par = 1 ^ (bin(byte).count("1") & 1)
+    if not parity_ok:
+        par ^= 1
+    bits = [0] + [(byte >> k) & 1 for k in range(8)] + [par, stop]
+    for b in bits:
+        h.set_uio_bit(0, b)                     # data changes while CLK is high
+        await h.clks(half // 2)
+        h.set_uio_bit(1, 0)
+        await h.clks(half)
+        h.set_uio_bit(1, 1)
+        await h.clks(half // 2)
+    h.set_uio_bit(0, 1)
+    await h.clks(4 * half)
+
+
+@cocotb.test()
+async def test_ps2_rx(dut):
+    h = await start(dut)
+    h.set_uio_bit(0, 1)
+    h.set_uio_bit(1, 1)                           # both lines idle high (pull-ups)
+    await h.set_halt(1)
+    await h.load(assemble_file("ps2_rx.asm"))
+    await h.run()
+    driven, stop = [], [False]
+
+    async def watch():
+        while not stop[0]:
+            await h.clks(1)
+            if h.pad_bit(0) != "z" or h.pad_bit(1) != "z":
+                driven.append(1)
+    w = cocotb.start_soon(watch())
+    await h.clks(20)
+    frames = [(0x1C, True, 1), (0xF0, True, 1), (0x1C, False, 1), (0x5A, True, 0)]
+    for byte, pok, stp in frames:
+        await ps2_send(h, byte, parity_ok=pok, stop=stp)
+    stop[0] = True
+    await w
+    h.check("cycles the chip drove DATA or CLK", len(driven), 0)
+    await h.set_halt(1)
+    got = await h.read_mem(0xF0, 5)
+    want = [0x001C, 0x00F0, 0x021C, 0x045A]
+    for k, (g, wv) in enumerate(zip(got, want)):
+        h.check(f"frame {k}: {{errors, byte}}", g, wv, 16)
+    h.check("no fifth frame stored", int(got[4] not in want), 1)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# SWD read of DPIDR (swd_read.asm). The host model is the target: it checks the line reset
+# (at least 50 ones), the request byte and its parity, that the chip releases SWDIO for the whole
+# target phase (turnaround, ACK, data, parity, turnaround), then answers ACK OK and the ID with
+# its parity. Run twice: a good parity, then a corrupted one that the program must flag.
+# --------------------------------------------------------------------------------------------------
+async def swd_target(h, value, good_parity, log, stop):
+    bits = [1, 0, 0] + [(value >> k) & 1 for k in range(32)]
+    bits.append((bin(value).count("1") & 1) ^ (0 if good_parity else 1))
+    ones, max_ones, req, state, n, prev = 0, 0, [], "reset", 0, "1"
+    contention = 0
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        clk, dio = h.pad_bit(1), h.pad_bit(0)
+        if state in ("target", "trn2") and dio != "z":
+            contention += 1
+        if prev == "0" and clk == "1":                 # rising edge
+            if state == "reset":
+                ones = ones + 1 if dio == "1" else 0
+                max_ones = max(max_ones, ones)
+                if dio == "0" and max_ones >= 50:
+                    state = "idle"
+            elif state == "idle":
+                if dio == "1":
+                    req, state = [1], "req"
+            elif state == "req":
+                req.append(int(dio == "1"))
+                if len(req) == 8:
+                    state, n = "trn", 0
+            elif state == "trn":                       # turnaround edge: present ACK bit 0
+                state = "target"
+                h.set_uio_bit(0, bits[0])
+                n = 1
+            elif state == "target":
+                if n < len(bits):
+                    h.set_uio_bit(0, bits[n])
+                    n += 1
+                else:
+                    state = "trn2"                     # the host samples parity on this edge
+            elif state == "trn2":
+                state = "done"                         # turnaround back: the host may drive again
+            elif state == "done":
+                log["after"] = log.get("after", 0) + 1
+        prev = clk
+    log.update(max_ones=max_ones, req=sum(b << k for k, b in enumerate(req)), contention=contention,
+               state=state)
+
+
+@cocotb.test()
+async def test_swd_read(dut):
+    h = await start(dut)
+    idcode = 0x2BA01477
+    prog = assemble_file("swd_read.asm")
+    for good in (True, False):
+        await h.set_halt(1)
+        await h.load(prog)
+        log, stop = {}, [False]
+        t = cocotb.start_soon(swd_target(h, idcode, good, log, stop))
+        await h.run(V_PC)
+        park = next(i for i, w in enumerate(prog) if w >> 11 == 0b11010 and (w & 0xFF) == i)
+        await h.wait_for(lambda: h.uo() == park, 20000, "program reaches park")
+        stop[0] = True
+        await t
+        tag = "good parity" if good else "bad parity"
+        h.check(f"{tag}: line reset of at least 50 ones", int(log["max_ones"] >= 50), 1)
+        h.check(f"{tag}: request byte", log["req"], 0xA5)
+        h.check(f"{tag}: chip released SWDIO during the target phase", log["contention"], 0)
+        h.check(f"{tag}: transaction finished, idle cycles after", int(log["state"] == "done" and log.get("after", 0) == 8), 1)
+        h.check(f"{tag}: ACK OK (R4)", await view_core(h, 0, V_REG, 4), 0x20)
+        h.check(f"{tag}: parity flag (R3)", await view_core(h, 0, V_REG, 3), 0 if good else 1)
+        await h.set_halt(1)
+        h.check(f"{tag}: DPIDR read", sum(w << (16 * k) for k, w in enumerate(await h.read_mem(0xF0, 2))),
+                idcode, 32)
+        h.set_uio_bit(0, 0)
     h.summary()
