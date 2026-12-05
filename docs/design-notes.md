@@ -232,6 +232,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-05, Claude (user asked for a second version to compare in GDS): wrote variant B on branch `dual-core-dec2` (decode in stage 2, registered control flags in `pio_core.v`); tested both builds and benches, mutation-checked.
   - 2026-12-05, Claude: analysed variant A's GDS reports (top setup paths mapped to RTL with the netlist, low-hold endpoints against setup slack); proposed and wrote the two-step forwarding in `imem.v` and the `tb_imem2p` held-output cases on both branches, field outputs straight from the instruction register in variant B; set density 60 and hold margins 0.05 as the user asked.
   - 2026-12-05, Claude: compared the GDS runs of both variants with the fix; merged variant B into `dual-core` after the user chose it.
+  - 2026-12-05, Claude (user asked Claude to build the mailboxes during deadlines): wrote step 7 parts 1-3 to the agreed design (`mailbox.v`, decoder, core and top-level wiring, status pages, assembler `SEND`/`RECV`/`MBOX`), the `test/mbox` bench and three cocotb tests; mutation-checked; updated README and `info.md`.
   - 2026-12-05 overnight, Claude (user asked Claude to finish step 9 unattended, with fixes and pushes; 3-cycle `STORE` approved by the user; 60 MHz to stay): wrote the macro flow config (`config.json` `MACROS`, power-stripe plugin and adapted `odb_sram_stripes.py`, blackbox stub), fixed a config key error, analysed the GDS timing reports, and made the two timing fixes (raw `we1` on the read/forward path; then registered writes with a 3-cycle `STORE`), with bench, test and doc updates. The other session's proposal (registered writes with a 2-cycle `STORE`) was declined because the write would take the port's only address in the cycle the next word must be fetched; the extra cycle solves that.
 
 ## Program loader (protocol decided 2026-12-01)
@@ -616,6 +617,13 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
      2. **`mailbox.v`** on its own (FIFO, `MBOX_DEPTH` = 2), with a Verilog bench `test/mbox`: send then receive, a message of 0, order kept, two sends without a receive do not stall but a third does, same-cycle `SEND` + `RECV` at counts 0, 1 and 2, invalid core numbers, clear on restart, `MBOX_DEPTH` = 1.
      3. **Core and top-level wiring:** the mailbox ports on `pio_core`, the new stalls in `waiting`/`imem_ren`/`wr_en_exec`, `in_data` mux, status bits `[1:0]` and status page 1, the restart clear. cocotb tests from the list below.
      4. GDS run and timing check.
+   - **As built (Claude, 2026-12-05, user asked Claude to write step 7 during deadlines):** parts 1-3 in one commit.
+     - Decoder: `is_send`/`is_recv`/`is_mbox` join the registered control flags (`ctl_q`, now 26 bits); `mbox_core` = `instr[11] ? [7:5] : [10:8]` (opcode bit 0 tells `RECV` from `SEND`, cheaper than the flags), `mbox_out` = `[0]`. `RECV`/`MBOX` write through source `01`.
+     - `mailbox.v`: one queue per ordered core pair (`box[to][from]`, generate loops, flattened state), registered counts only, so neither core's stall sees the other's instruction. Outputs per core: `send_stall`, `recv_stall`, `recv_wr` (0 for an invalid core number: no write, no stall), oldest message, `MBOX` bitmaps, page 1 counts. A restart of core i (`halt_fall_c[i]` with RESUME = 0) clears the queues to and from it.
+     - Core: `mbox_stall` joins `waiting`; `wr_en_exec` also needs `!mbox_stall` and, for `RECV`, `recv_wr`.
+     - Status view: `ui[2:0]` picks the page (page 0 bits 1:0 = `RECV`/`SEND` stall; page 1 bits 3:2 in-count, 1:0 out-count; bits 7:6 left 0 for step 8; pages 2-7 = 0). The 7-bit PC view's stall bit includes the mailbox stalls.
+     - Tests: 28/28 cocotb on both builds (new: `test_mailbox`, `test_mailbox_latency`, `test_mailbox_restart`), bench `test/mbox` at depths 2 and 1, assembler encodings and errors. 15 of 15 mutations caught (two needed new checks: `MBOX OUT` at count 1, and a waiting `RECV` must not write).
+     - Not done: the full-duplex UART demo (core 0 receives, core 1 transmits) and the deadlock-then-per-core-halt test. Timing not yet checked by a GDS run.
    - Tests:
      - a message of 0 is still a message;
      - two messages queue in order, a third `SEND` stalls;

@@ -18,10 +18,13 @@ localparam [4:0] OP_OUT_I  = 5'b00111;
 // ---- Stalls (010XX) ----
 localparam [4:0] OP_WAIT   = 5'b01000;
 localparam [4:0] OP_DELAY  = 5'b01001;
+localparam [4:0] OP_MBOX   = 5'b01010;   // MBOX Rd, IN/OUT: Rd = mailbox bitmap ([0]: 0 = IN, 1 = OUT); never stalls
 
 // ---- Miscellaneous (011XX) ----
 localparam [4:0] OP_RATE   = 5'b01100;   // Serial bit period N = {reg[7:5], reg[4:2]} clocks; N = 0 means 65536
 localparam [4:0] OP_STORE  = 5'b01101;	 // STORE Ra, Rh, Rl: mem[Ra] = {Rh, Rl}; takes 3 cycles
+localparam [4:0] OP_SEND   = 5'b01110;   // SEND n, Rs: queue Rs to core n ([10:8]); stalls while that queue is full
+localparam [4:0] OP_RECV   = 5'b01111;   // RECV Rd, n: Rd = oldest message from core n ([7:5]); stalls while empty
 
 // ---- Data movement (1000X) ----
 localparam [4:0] OP_LDI    = 5'b10000;
@@ -42,7 +45,5 @@ localparam [4:0] OP_JMP    = 5'b11010;
 localparam [4:0] OP_JMPA   = 5'b11100;
 localparam [4:0] OP_JMPB   = 5'b11101;
 
-// Planned for v2 (docs/design-notes.md): 01110 SEND, 01111 RECV, 01010 MBOX
-//
-// Unassigned: 00000 00010 01010 01011 01110 01111 11011 11110 11111
+// Unassigned: 00000 00010 01011 11011 11110 11111
 // They match no case below and therefore decode as NOPs.

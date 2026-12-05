@@ -1650,3 +1650,173 @@ async def test_nibble_load_core0(dut):
     for i, w in enumerate(assemble(ASM_CORE1_SQ)[0x80:]):
         h.check(f"core 1 program intact @{0x80 + i:02x}", await h.read_word(), w, 16)
     h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Mailboxes (step 7). Helpers: show a core in the debug view, start two programs.
+# --------------------------------------------------------------------------------------------------
+async def view_core(h, core, view, reg=0):
+    """Debug view of `core` (ui[3] while running): view, and register number or status page."""
+    h.dbg_core = core
+    h._set_ui_bit(3, core)
+    await h.set_view(view, reg)
+    return h.uo()
+
+
+async def run_two(h, c0, c1, owners=0xF0):
+    await h.set_halt(1)
+    await h.load(assemble(c0))
+    await h.load(assemble(c1)[0x80:], addr=0x80)
+    await h.write_config(0x01, owners)   # pins 7-4 to core 1
+    await h.write_config(0x00, 0x03)     # both cores enabled
+    await h.run()
+
+
+# Queue contents, order, a message of 0, stalls and their status bits, MBOX bitmaps, invalid core
+# numbers. Core 1 sleeps first, so core 0 fills its queue (depth 2) and stalls on the third SEND;
+# then core 0 waits in RECV for core 1's reply.
+ASM_MB_C0 = """
+        LDI   R3, 0x77
+        LDI   R2, 0x5A        ; RECV R2 below must not write while it waits
+        LDI   R1, 0x00
+        SEND  1, R1           ; a message of 0
+        LDI   R1, 0xA5
+        SEND  1, R1
+        LDI   R1, 0x3C
+        MBOX  R6, OUT         ; queue to core 1 full: 0x02
+        MBOX  R7, IN          ; nothing from core 1: 0x00
+        SEND  1, R1           ; stalls until core 1 takes one
+        RECV  R2, 1           ; stalls until core 1 replies
+        RECV  R3, 5           ; no core 5: a NOP, R3 keeps 0x77
+        SEND  0, R1           ; to itself: a NOP, no stall
+        LDI   R4, 0x11        ; reached only if the NOPs did not stall
+park:   JMP   park
+"""
+ASM_MB_C1 = """
+        .org  0x80
+        DELAY 2000
+        DELAY 2000
+        RECV  R1, 0
+        RECV  R2, 0
+        RECV  R3, 0
+        MBOX  R4, IN          ; all taken: 0x00
+        DELAY 2000
+        DELAY 2000
+        LDI   R5, 0x99
+        SEND  0, R5
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_mailbox(dut):
+    h = await start(dut)
+    await run_two(h, ASM_MB_C0, ASM_MB_C1)
+    t0 = h.cyc
+    await h.clks(100)
+    # Phase A: core 1 asleep, core 0 stalled on its third SEND
+    h.check("A: core 0 status page 0: stalled on SEND", await view_core(h, 0, V_STATUS, 0), 0x01)
+    h.check("A: core 0 page 1: 2 messages queued to core 1", await view_core(h, 0, V_STATUS, 1), 0x02)
+    h.check("A: core 1 page 1: 2 messages waiting", await view_core(h, 1, V_STATUS, 1), 0x08)
+    h.check("A: core 0 MBOX OUT (queue full)", await view_core(h, 0, V_REG, 6), 0x02)
+    h.check("A: core 0 MBOX IN (nothing)", await view_core(h, 0, V_REG, 7), 0x00)
+    h.check("pages 2-7 read 0", await view_core(h, 0, V_STATUS, 2), 0x00)
+    # Phase B: core 1 took all three and sleeps again, core 0 waits in RECV
+    await h.clks(t0 + 4300 - h.cyc)
+    h.check("B: core 0 stalled on RECV", await view_core(h, 0, V_STATUS, 0), 0x02)
+    h.check("B: core 0 R2 not written while RECV waits", await view_core(h, 0, V_REG, 2), 0x5A)
+    for r, v in ((1, 0x00), (2, 0xA5), (3, 0x3C), (4, 0x00)):
+        h.check(f"B: core 1 R{r}", await view_core(h, 1, V_REG, r), v)
+    h.check("B: queues empty", await view_core(h, 1, V_STATUS, 1), 0x00)
+    # End: the reply arrived, the invalid RECV and SEND did nothing and did not stall
+    await h.clks(t0 + 8700 - h.cyc)
+    h.check("end: core 0 R2 = reply", await view_core(h, 0, V_REG, 2), 0x99)
+    h.check("end: core 0 R3 unchanged by RECV from core 5", await view_core(h, 0, V_REG, 3), 0x77)
+    h.check("end: core 0 ran past the NOPs", await view_core(h, 0, V_REG, 4), 0x11)
+    h.check("end: core 0 not stalled", await view_core(h, 0, V_STATUS, 0) & 0x03, 0x00)
+    h.summary()
+
+
+# Latency and throughput, cycle-exact: core 0 sends two messages back to back and then moves pin 0;
+# core 1 waits in RECV, takes both and moves pin 4. Every pin 4 edge comes exactly 1 cycle after
+# the pin 0 edge (SEND at t lets a waiting RECV complete at t + 1).
+ASM_MBL_C0 = """
+loop:   SEND  1, R1
+        SEND  1, R1
+        OUT_I 1, 0x01
+        DELAY 5
+        SEND  1, R1
+        SEND  1, R1
+        OUT_I 0, 0x01
+        DELAY 9
+        JMP   loop
+"""
+ASM_MBL_C1 = """
+        .org  0x80
+loop:   RECV  R2, 0
+        RECV  R2, 0
+        OUT_I 1, 0x10
+        RECV  R2, 0
+        RECV  R2, 0
+        OUT_I 0, 0x10
+        JMP   loop
+"""
+
+
+def edges(pads, pin):
+    out, prev = [], None
+    for i, p in enumerate(pads):
+        v = p[7 - pin]
+        if prev in ("0", "1") and v in ("0", "1") and v != prev:
+            out.append(i)
+        prev = v
+    return out
+
+
+@cocotb.test()
+async def test_mailbox_latency(dut):
+    h = await start(dut)
+    await run_two(h, ASM_MBL_C0, ASM_MBL_C1)
+    pads = await record(h, 300)
+    e0, e4 = edges(pads, 0), edges(pads, 4)
+    h.check("pin 0 edges seen", int(len(e0) >= 10), 1)
+    e4 = [e for e in e4 if e > e0[0]]
+    h.check("pin 4: one edge per pin 0 edge", int(len(e4) >= len(e0) - 1), 1)
+    h.check("pin 4 edge exactly 1 cycle after pin 0 edge",
+            int(all(b - a == 1 for a, b in zip(e0, e4))), 1)
+    # high: OUT_I + DELAY 5 + 2 SENDs = 8; low: OUT_I + DELAY 9 + JMP (2) + 2 SENDs = 14
+    gaps = [b - a for a, b in zip(e0, e0[1:])]
+    h.check("pin 0 timing: SENDs never stall (8 high, 14 low)",
+            int(set(gaps[0::2]) | set(gaps[1::2]) == {8, 14} and len(set(gaps[0::2])) == 1), 1)
+    h.summary()
+
+
+# Resume keeps the queues; a restart of either core empties every queue to and from it.
+ASM_MBR_C0 = """
+        LDI   R1, 0x42
+        SEND  1, R1
+        SEND  1, R1
+park:   JMP   park
+"""
+ASM_MBR_C1 = """
+        .org  0x80
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_mailbox_restart(dut):
+    h = await start(dut)
+    await run_two(h, ASM_MBR_C0, ASM_MBR_C1)
+    await h.clks(50)
+    h.check("2 messages waiting at core 1", await view_core(h, 1, V_STATUS, 1), 0x08)
+    await h.set_halt(1, core=1)
+    h.set_resume(1)
+    await h.set_halt(0)
+    h.check("resume of core 1 keeps them", await view_core(h, 1, V_STATUS, 1), 0x08)
+    await h.set_halt(1, core=1)
+    h.set_resume(0)
+    await h.set_halt(0)
+    h.check("restart of core 1 empties its inbox", await view_core(h, 1, V_STATUS, 1), 0x00)
+    h.check("core 0 sees its queue empty", await view_core(h, 0, V_STATUS, 1), 0x00)
+    h.summary()

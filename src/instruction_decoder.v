@@ -31,6 +31,11 @@ module instruction_decoder (
 	output wire [2:0]  bit_index,         // JMPA bit-test index ([4:2])
 	output wire        store_en,		  // Write the value of 2 registers to Imem
 	output wire		   set_owner,		  // PINOWN instruction
+	output wire        is_send,           // SEND n, Rs: data is rd_data1 ([7:5])
+	output wire        is_recv,           // RECV Rd, n: writes Rd through the I/O-unit source
+	output wire        is_mbox,           // MBOX Rd, IN/OUT: writes Rd through the I/O-unit source
+	output wire [2:0]  mbox_core,         // Other core: SEND [10:8], RECV [7:5]
+	output wire        mbox_out,          // MBOX: [0] 0 = IN bitmap, 1 = OUT bitmap
 	
 	// Control outputs to Pin I/O / Wait / Delay Logic
 	output wire        is_wait,         // WAIT instruction
@@ -63,6 +68,7 @@ module instruction_decoder (
 	reg op_ldi, op_mov;
 	reg op_xor, op_not, op_add, op_sub, op_and, op_or;
 	reg op_call, op_ret, op_jmp, op_jmpa, op_jmpb;
+	reg op_send, op_recv, op_mbox;
 
 	always @(*) begin
 		{op_in_p, op_in_s, op_out_s, op_out_p, op_out_i,
@@ -70,7 +76,8 @@ module instruction_decoder (
 		 op_rate, op_store, op_pinown,
 		 op_ldi, op_mov,
 		 op_xor, op_not, op_add, op_sub, op_and, op_or,
-		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb} = 23'd0;
+		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb,
+		 op_send, op_recv, op_mbox} = 26'd0;
 
 		case (opcode)
 			OP_IN_P:  op_in_p  = 1'b1;
@@ -96,6 +103,9 @@ module instruction_decoder (
 			OP_JMP:   op_jmp   = 1'b1;
 			OP_JMPA:  op_jmpa  = 1'b1;
 			OP_JMPB:  op_jmpb  = 1'b1;
+			OP_SEND:  op_send  = 1'b1;
+			OP_RECV:  op_recv  = 1'b1;
+			OP_MBOX:  op_mbox  = 1'b1;
 			default:  ;        // Unassigned opcode: no flags, no side effects
 		endcase
 	end
@@ -145,7 +155,7 @@ module instruction_decoder (
 	// Register File Input
 	// Flags
 	wire loads_imm  = op_ldi;
-	wire loads_pins = op_in_p | op_in_s; // "I/O unit" source; is_in_s tells the I/O unit to shift
+	wire loads_pins = op_in_p | op_in_s | op_recv | op_mbox; // "I/O unit" source (pins, serial, mailbox)
 	wire loads_reg  = op_mov;
 	// Use Flag to form signal to mux
 	assign wr_data_src_sel = loads_imm  ? 2'b00 : // If it loads an immediate -> 00
@@ -153,8 +163,10 @@ module instruction_decoder (
 							 loads_reg  ? 2'b10 : // If it loads from another register -> 10
 							 2'b11; // Default to ALU output -> 11
 
-	// Write Enable (active for LDI, MOV, ALU, IN_P, IN_S)
+	// Write Enable (active for LDI, MOV, ALU, IN_P, IN_S, RECV, MBOX)
 	assign wr_en    = is_in     ||  // When it is an input
+					  op_recv   ||  // Or a mailbox read (RECV, MBOX)
+					  op_mbox   ||
 					  is_alu    ||  // Or an ALU Op
 					  loads_imm ||  // Or loads an Immediate to a register
 					  loads_reg;    // Or copies data from another regiser
@@ -177,5 +189,12 @@ module instruction_decoder (
 	assign target_src    = op_jmpa | op_jmpb;   // JMPA/JMPB take their target from rd_data3
 	assign store_en		 = op_store;			// STORE instruction
 	assign set_owner	 = op_pinown;			// PINOWN instruction
+
+	// Mailboxes
+	assign is_send   = op_send;
+	assign is_recv   = op_recv;
+	assign is_mbox   = op_mbox;
+	assign mbox_core = instr[11] ? reg1 : reg0;   // opcode bit 0: SEND (0) n in [10:8], RECV (1) n in [7:5]
+	assign mbox_out  = instr[0];
 
 endmodule

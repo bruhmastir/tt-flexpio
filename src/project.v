@@ -23,6 +23,7 @@ module tt_um_bruhmastir_flexpio (
 	localparam ADDR_W    = 8;
 	localparam NUM_CORES = 2; // Set to 1 or 2
 	localparam USE_SRAM  = 1; // 1 = IHP 2-port SRAM macro (needs ADDR_W = 8), 0 = flip-flop memory
+	localparam MBOX_DEPTH = 2; // Messages per mailbox queue: 2, or 1 if area or timing needs it
 
 	// =========================================================================
 	// Input Synchronization & Control Edge Detection
@@ -197,6 +198,14 @@ module tt_um_bruhmastir_flexpio (
 	wire              core_wait_stall   [0:NUM_CORES-1];
 	wire              core_busy         [0:NUM_CORES-1];
 	wire [2:0]        core_stack_depth  [0:NUM_CORES-1];
+	wire              core_send_stall   [0:NUM_CORES-1];
+	wire              core_recv_stall   [0:NUM_CORES-1];
+
+	// Mailboxes: packed per-core buses, core i at [i*W +: W]
+	wire [NUM_CORES-1:0]   mb_send_req, mb_recv_req, mb_send_stall, mb_recv_stall, mb_recv_wr;
+	wire [NUM_CORES*3-1:0] mb_core_sel;
+	wire [NUM_CORES*8-1:0] mb_send_data, mb_recv_data, mb_in_map, mb_out_map;
+	wire [NUM_CORES*2-1:0] mb_in_cnt, mb_out_cnt;
 
 	// =========================================================================
 	// Core Instantiation(s)
@@ -235,6 +244,18 @@ module tt_um_bruhmastir_flexpio (
 				.set_owner    (core_set_owner[i]),
 				.owner_mask   (core_owner_mask[i]),
 				.owner_vals   (core_owner_vals[i]),
+				.mbox_send_req   (mb_send_req[i]),
+				.mbox_recv_req   (mb_recv_req[i]),
+				.mbox_core_sel   (mb_core_sel[i*3 +: 3]),
+				.mbox_send_data  (mb_send_data[i*8 +: 8]),
+				.mbox_send_stall (mb_send_stall[i]),
+				.mbox_recv_stall (mb_recv_stall[i]),
+				.mbox_recv_wr    (mb_recv_wr[i]),
+				.mbox_recv_data  (mb_recv_data[i*8 +: 8]),
+				.mbox_in_map     (mb_in_map[i*8 +: 8]),
+				.mbox_out_map    (mb_out_map[i*8 +: 8]),
+				.send_stall   (core_send_stall[i]),
+				.recv_stall   (core_recv_stall[i]),
 				.pc_e         (core_pc_e[i]),
 				.dbg_reg      (dbg_reg),
 				.dbg_reg_data (core_dbg_reg_data[i]),
@@ -245,6 +266,32 @@ module tt_um_bruhmastir_flexpio (
 			);
 		end
 	endgenerate
+
+	// =========================================================================
+	// Mailboxes
+	// =========================================================================
+	// A restart of core i (HALT falls with RESUME = 0) empties every queue to and from core i, so a
+	// reloaded program sees no stale messages. Resume keeps them.
+	mailbox #(
+		.NUM_CORES  (NUM_CORES),
+		.MBOX_DEPTH (MBOX_DEPTH)
+	) u_mailbox (
+		.clk        (clk),
+		.rst_n      (rst_n),
+		.clear      (halt_fall_c & {NUM_CORES{!resume}}),
+		.send_req   (mb_send_req),
+		.recv_req   (mb_recv_req),
+		.core_sel   (mb_core_sel),
+		.send_data  (mb_send_data),
+		.send_stall (mb_send_stall),
+		.recv_stall (mb_recv_stall),
+		.recv_wr    (mb_recv_wr),
+		.recv_data  (mb_recv_data),
+		.mbox_in    (mb_in_map),
+		.mbox_out   (mb_out_map),
+		.in_cnt     (mb_in_cnt),
+		.out_cnt    (mb_out_cnt)
+	);
 
 	// =========================================================================
 	// IMEM Arbitration (Loader vs. Core(s))
@@ -441,14 +488,22 @@ module tt_um_bruhmastir_flexpio (
 	// Debug View Mux: core `ui[3]` (debug core select, while running)
 	// =========================================================================
 	wire       dbg_c     = (NUM_CORES == 2) ? ui_in_sync2[3] : 1'b0;
-	wire       dbg_stall = core_delay_stall[dbg_c] || core_wait_stall[dbg_c] || core_busy[dbg_c];
-	wire [7:0] core_status_view = {
-		core_delay_stall[dbg_c],
-		core_wait_stall[dbg_c],
-		core_busy[dbg_c],
-		core_stack_depth[dbg_c],
-		2'b00
-	};
+	wire       dbg_stall = core_delay_stall[dbg_c] || core_wait_stall[dbg_c] || core_busy[dbg_c]
+	                    || core_recv_stall[dbg_c] || core_send_stall[dbg_c];
+	// Status view pages, picked by ui[2:0] (the register number is unused in this view):
+	//   page 0: delay, wait, serial busy, return-stack depth, stalled on RECV, stalled on SEND
+	//   page 1: [7:6] memory faults (step 8, 0 for now), [3:2] messages waiting from the other core,
+	//           [1:0] messages in my queue to it
+	//   pages 2-7: 0
+	reg  [7:0] core_status_view;
+	always @(*) begin
+		case (dbg_reg)
+			3'd0:    core_status_view = {core_delay_stall[dbg_c], core_wait_stall[dbg_c], core_busy[dbg_c],
+			                             core_stack_depth[dbg_c], core_recv_stall[dbg_c], core_send_stall[dbg_c]};
+			3'd1:    core_status_view = {4'b0000, mb_in_cnt[dbg_c*2 +: 2], mb_out_cnt[dbg_c*2 +: 2]};
+			default: core_status_view = 8'h00;
+		endcase
+	end
 	wire [7:0] dbg_pc_view;
 	generate
 		if (ADDR_W >= 8) begin : gen_dbg_pc_8bit
