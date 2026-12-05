@@ -31,6 +31,7 @@ project:
     - "serial_unit.v"
     - "pio_core.v"
     - "config_regs.v"
+    - "RM_IHPSG13_2P_256x16_c2_bm_bist.v"   # SRAM macro black box (synthesis/lint only)
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
