@@ -156,42 +156,111 @@ module pio_core #(
 	// =========================================================================
 	// Module Instantiations
 	// =========================================================================
+	// Stage 2 decode: the decoder runs on the memory output and its control flags are registered
+	// with the instruction register; execute sees them straight from flops. The field outputs
+	// (register numbers, immediates, targets) are plain bit slices, so they still come from the
+	// instruction register through the second decoder instance below (its flag outputs are unused).
+	wire wr_en_d;
+	wire [1:0] wr_data_src_sel_d;
+	wire [2:0] alu_op_d;
+	wire jmp_en_d;
+	wire call_en_d;
+	wire con_jmp_en_d;
+	wire ret_en_d;
+	wire target_src_d;
+	wire jmp_a_d;
+	wire jmp_b_d;
+	wire store_en_d;
+	wire set_owner_d;
+	wire is_wait_d;
+	wire is_delay_d;
+	wire is_rate_d;
+	wire is_out_d;
+	wire is_out_i_d;
+	wire is_out_s_d;
+	wire is_in_d;
+	wire is_in_s_d;
+	reg  [22:0] ctl_q;
+	always @(posedge clk) begin
+		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d};
+	end
+	// Bubble: every flag reads 0, as the decoder gives for a NOP
+	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s} = exec_valid ? ctl_q : 23'd0;
+
+	instruction_decoder u_dec_s2 (
+		.instr           (instr),
+		.wr_en           (wr_en_d),
+		.wr_data_src_sel (wr_data_src_sel_d),
+		.alu_op          (alu_op_d),
+		.jmp_en          (jmp_en_d),
+		.call_en         (call_en_d),
+		.con_jmp_en      (con_jmp_en_d),
+		.ret_en          (ret_en_d),
+		.target_src      (target_src_d),
+		.jmp_a           (jmp_a_d),
+		.jmp_b           (jmp_b_d),
+		.store_en        (store_en_d),
+		.set_owner       (set_owner_d),
+		.is_wait         (is_wait_d),
+		.is_delay        (is_delay_d),
+		.is_rate         (is_rate_d),
+		.is_out          (is_out_d),
+		.is_out_i        (is_out_i_d),
+		.is_out_s        (is_out_s_d),
+		.is_in           (is_in_d),
+		.is_in_s         (is_in_s_d),
+		.wr_addr         (),
+		.rd_addr1        (),
+		.rd_addr2        (),
+		.rd_addr3        (),
+		.immediate       (),
+		.target_addr     (),
+		.jump_cond       (),
+		.bit_index       (),
+		.delay_count     (),
+		.out_mode        (),
+		.out_val         (),
+		.target_pin      (),
+		.bit_count       (),
+		.serial_flags    ()
+	);
+
 	instruction_decoder u_i_dec (
 		.instr           (instr_exec),
-		.wr_en           (wr_en),
+		.wr_en           (),
 		.wr_addr         (wr_addr),
 		.rd_addr1        (rd_addr1),
 		.rd_addr2        (rd_addr2),
 		.rd_addr3        (rd_addr3),
-		.wr_data_src_sel (wr_data_src_sel),
+		.wr_data_src_sel (),
 		.immediate       (immediate),
-		.alu_op          (alu_op),
-		.jmp_en          (jmp_en),
-		.call_en         (call_en),
-		.con_jmp_en      (con_jmp_en),
-		.ret_en          (ret_en),
+		.alu_op          (),
+		.jmp_en          (),
+		.call_en         (),
+		.con_jmp_en      (),
+		.ret_en          (),
 		.target_addr     (target_addr),
-		.target_src      (target_src),
-		.jmp_a           (jmp_a),
-		.jmp_b           (jmp_b),
+		.target_src      (),
+		.jmp_a           (),
+		.jmp_b           (),
 		.jump_cond       (jump_cond),
 		.bit_index       (bit_index),
-		.is_wait         (is_wait),
-		.is_delay        (is_delay),
+		.is_wait         (),
+		.is_delay        (),
 		.delay_count     (delay_count),
-		.is_rate         (is_rate),
-		.is_out          (is_out),
-		.is_out_i        (is_out_i),
-		.is_out_s        (is_out_s),
+		.is_rate         (),
+		.is_out          (),
+		.is_out_i        (),
+		.is_out_s        (),
 		.out_mode        (out_mode),
 		.out_val         (out_val),
-		.is_in           (is_in),
-		.is_in_s         (is_in_s),
+		.is_in           (),
+		.is_in_s         (),
 		.target_pin      (target_pin),
 		.bit_count       (bit_count),
 		.serial_flags    (serial_flags),
-		.store_en        (store_we),
-		.set_owner       (set_owner)
+		.store_en        (),
+		.set_owner       ()
 	);
 
 	alu u_alu (
