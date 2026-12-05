@@ -1820,3 +1820,52 @@ async def test_mailbox_restart(dut):
     h.check("restart of core 1 empties its inbox", await view_core(h, 1, V_STATUS, 1), 0x00)
     h.check("core 0 sees its queue empty", await view_core(h, 0, V_STATUS, 1), 0x00)
     h.summary()
+
+
+# Full-duplex UART bridge on two cores (test/assembling/uart_full_duplex.asm): core 0 receives on
+# pin 1 and SENDs each byte to core 1, which transmits it on pin 4. The host sends its bytes back
+# to back (no idle time between frames, which one core alone cannot follow), including a stretch 2 %
+# fast and 2 % slow, while core 1 is already transmitting earlier bytes. Every byte must come out
+# in order, each frame's edges within 2 % of a bit. (The slow bytes end in a 0 data bit: that caught
+# a receiver re-arming before the stop bit and taking the last data bit for a start bit.)
+@cocotb.test()
+async def test_uart_full_duplex(dut):
+    h = await start(dut)
+    prog = assemble_file("uart_full_duplex.asm")
+    h.set_uio_bit(1, 1)                       # RX line idles high
+    await h.set_halt(1)
+    end0 = next(i for i in range(0x80, 0, -1) if prog[i - 1] != 0)
+    await h.load(prog[:end0])
+    await h.load(prog[0x80:], addr=0x80)
+    await h.write_config(0x01, 0x10)          # pin 4 (TX) to core 1
+    await h.write_config(0x00, 0x03)          # both cores enabled
+    await h.run(V_STATUS, 1)
+    await h.clks(50)
+
+    ideal = 60e6 / 115200
+    sends = [(0x55, 1.00), (0x00, 1.00), (0xFF, 1.00), (0xA5, 0.98), (0x3C, 0.98), (0xC3, 0.98),
+             (0x81, 1.02), (0x7E, 1.02)]
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record_pin(dut, 4, tx, stop))
+    for byte, speed in sends:
+        await uart_send(h, 1, byte, ideal * speed)   # back to back: the next start bit follows the stop bit
+    await h.clks(int(25 * ideal))                    # let the transmitter drain its queue
+    stop[0] = True
+    await rec
+
+    frames = uart_decode(tx)
+    h.check("frames out on pin 4", len(frames), len(sends))
+    for (t, start_bit, data, stop_bit), (byte, speed) in zip(frames, sends):
+        h.check(f"byte {byte:02X} (sent at {speed * 100:.0f}% bit length)", data, byte)
+        h.check(f"  start bit 0", int(start_bit == "1"), 0)
+        h.check(f"  stop bit 1", int(stop_bit == "1"), 1)
+    worst = 0.0
+    for t0, *_ in frames:
+        for t in range(t0 + 1, min(t0 + 10 * UART_BIT, len(tx))):
+            if tx[t] != tx[t - 1]:
+                pos = (t - t0) / ideal
+                worst = max(worst, abs(pos - round(pos)))
+    dut._log.info(f"worst edge error inside a frame: {worst * 100:.2f}% of a bit")
+    h.check("edge timing within 2% of a bit", int(worst <= UART_TOL), 1)
+    h.check("queues empty at the end (status page 1, core 0)", h.uo(), 0x00)
+    h.summary()
