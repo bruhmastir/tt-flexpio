@@ -46,17 +46,22 @@ module imem #(
 			// Note: the other core sees a STORE one cycle earlier than in the flip-flop build
 			// (whose write ports are registered).
 			// ---------------------------------------------------------------------------------
+			// Only the macro's write enable needs the clash compare (port 0 wins). The read and
+			// forward controls use the raw we1: in a clash cycle port 1 is writing (STORE or
+			// loader), so its read is not needed either. This keeps the address compare off
+			// the timing path SRAM out -> decode -> STORE address -> forward flop enable
+			// (it was the worst path, -0.02 ns at the slow corner, GDS run on 2026-12-05).
 			wire        we1_ok = we1 && !(we0 && (waddr0 == waddr1));   // port 0 wins
-			wire [7:0]  addr0  = we0    ? waddr0 : raddr0;
-			wire [7:0]  addr1  = we1_ok ? waddr1 : raddr1;
+			wire [7:0]  addr0  = we0 ? waddr0 : raddr0;
+			wire [7:0]  addr1  = we1 ? waddr1 : raddr1;
 			wire        rd0    = ren0 && !we0;
-			wire        rd1    = ren1 && !we1_ok;
+			wire        rd1    = ren1 && !we1;
 
 			reg         fwd0_q, fwd1_q;   // the output shows forwarded data
 			reg  [15:0] fwd0_data, fwd1_data;
 			always @(posedge clk) begin
 				if (rd0) begin
-					fwd0_q    <= we1_ok && (waddr1 == raddr0);
+					fwd0_q    <= we1 && (waddr1 == raddr0);   // rd0 needs !we0, so a clash never gets here
 					fwd0_data <= wdata1;
 				end
 				if (rd1) begin
