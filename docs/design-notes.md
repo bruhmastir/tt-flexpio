@@ -232,6 +232,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-05, Claude (user asked for a second version to compare in GDS): wrote variant B on branch `dual-core-dec2` (decode in stage 2, registered control flags in `pio_core.v`); tested both builds and benches, mutation-checked.
   - 2026-12-05, Claude: analysed variant A's GDS reports (top setup paths mapped to RTL with the netlist, low-hold endpoints against setup slack); proposed and wrote the two-step forwarding in `imem.v` and the `tb_imem2p` held-output cases on both branches, field outputs straight from the instruction register in variant B; set density 60 and hold margins 0.05 as the user asked.
   - 2026-12-05, Claude: compared the GDS runs of both variants with the fix; merged variant B into `dual-core` after the user chose it.
+  - 2026-12-05, Claude (user approved the paging draft and asked Claude to build it): wrote step 11 (512x16 macro, pages in `program_counter.v`, `PAGE`, data page, loader page bit, core 1 in page 1, status bits, flow config), moved the tests to page 1, added two paging tests, mutation-checked.
   - 2026-12-05, Claude (user asked for the full-duplex UART demo and a paging draft): wrote `uart_full_duplex.asm` and `test_uart_full_duplex` (found and fixed a receiver re-arming on a slow sender's last data bit in the new program); drafted step 11 (512 words with paging) for review.
   - 2026-12-05, Claude (user asked Claude to build the mailboxes during deadlines): wrote step 7 parts 1-3 to the agreed design (`mailbox.v`, decoder, core and top-level wiring, status pages, assembler `SEND`/`RECV`/`MBOX`), the `test/mbox` bench and three cocotb tests; mutation-checked; updated README and `info.md`.
   - 2026-12-05 overnight, Claude (user asked Claude to finish step 9 unattended, with fixes and pushes; 3-cycle `STORE` approved by the user; 60 MHz to stay): wrote the macro flow config (`config.json` `MACROS`, power-stripe plugin and adapted `odb_sram_stripes.py`, blackbox stub), fixed a config key error, analysed the GDS timing reports, and made the two timing fixes (raw `we1` on the read/forward path; then registered writes with a 3-cycle `STORE`), with bench, test and doc updates. The other session's proposal (registered writes with a 2-cycle `STORE`) was declined because the write would take the port's only address in the cycle the next word must be fetched; the extra cycle solves that.
@@ -437,7 +438,7 @@ Merge only if v2 passes GDS, the gate-level test and the full test suite (checkp
 
 ### Cores
 - **Each core has its own:** registers, PC, return stack, `RATE`, serial unit and status byte.
-- **Start addresses:** core 0 starts at 0 and core 1 at 128 (fixed).
+- **Start addresses:** core 0 starts at address 0 of page 0 and core 1 at address 0 of page 1 (word 256) since step 11 (was 128).
   - A host-set start address for core 1 is future work.
 - **Enabled-cores mask** (host config register): a disabled core stays halted. A core with no program would otherwise run garbage.
 - **No instruction for one core to halt another** (the only real use would be a watchdog). This is future work, with a free opcode kept for it.
@@ -686,6 +687,14 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
    - **Cost:** per core 3 page flops + 4 return-stack bits, a 1-bit loader latch, the 9th address bit through `imem` (forward compares and held addresses get one more bit), new sim model files from the PDK, and the macro's flow config (position, stripes: `odb_sram_stripes.py` needs checking against the new LEF's power columns).
    - **Tests to add:** `PAGE` then `JMP` lands in the other page, not-taken `JMPA` keeps the page, `CALL` across pages and `RET` back, `STORE` with `dpage` into the other half, each core starting in its own page, loading and reading back page 1 in both loader modes, wrap 255 -> 0 inside page 1.
    - **Approved:** the `PAGE` encoding, the `ui[0]` loader page bit, core 1 starting at 256, and the per-core page write mask for step 8 (instead of 9-bit ranges).
+   - **As built (Claude, 2026-12-05, user asked Claude to build it):**
+     - `imem.v` SRAM build uses `RM_IHPSG13_2P_512x16_c2_bm_bist` (`ADDR_W` 9: the write registers, forward compares and held addresses gain a bit); flop build follows `ADDR_W`. `project.v`: `ADDR_W` 8 (ISA) and `MEM_AW` 9 (memory). New black-box stub and PDK sim model; `config.json` macro name and paths (same location and orientation); `odb_sram_stripes.py` `region_break` 20 -> 15 µm because the 512x16 region gaps are 20.9/22.5 µm (same 64 declared power columns at the same x pitch).
+     - `program_counter.v`: `fpg` (page of `fa`), `page_e` (page of `pc_e`), `npg` (pending); `fetch_page` output; 9-bit return-stack entries; RET sets `npg`. Resume reads `{fpg, ...}`: whenever `valid_e`, `fpg == page_e` (they load together, and the jumps that change `fpg` clear `valid_e`); two mutations that relied on the difference were equivalent, so the RTL uses `fpg` directly.
+     - Decoder: `PAGE` (`01011`), flag `is_page` in `ctl_q` (27 bits), fields `page_data` `[10]`, `page_val` `[0]`. Core: `dpage` register (restart -> start page), `STORE` address `{dpage, Raddr}`.
+     - Loader page `ld_page` latched from `ui[0]` at the LOAD rise. Core i starts at address 0 of page i. Status page 1 bit 5 = code page of the PC shown, bit 4 = data page.
+     - **Host rule found while testing:** the status view (`ui[5:4]` = 11) leaves `ui[5]` (LOAD while halted) high, so a following LOAD never rises and the page/CONFIG are not latched. The test helper `set_load` now drops `ui[5]` first; `info.md` says so.
+     - Tests: core 1 programs moved from `.org 0x80` to page 1 (the UART bridge split into `uart_full_duplex_rx.asm`/`_tx.asm`); new `test_paging` and `test_paging_resume`. 31/31 cocotb on both builds, all benches. Mutations: 13 of 15 caught, 2 equivalent (removed from the RTL as above).
+     - Not checked locally: synthesis and timing (the GDS run checks them), the stripe placement on the 512x16 macro.
 
 ## Stretch goals and scalability (2026-11-29)
 

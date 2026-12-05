@@ -1,4 +1,6 @@
-# Adapted for RM_IHPSG13_2P_256x16_c2_bm_bist (FlexPIO, 2026-12-05) from
+# Adapted for RM_IHPSG13_2P_256x16_c2_bm_bist (FlexPIO, 2026-12-05), used since step 11 for
+# RM_IHPSG13_2P_512x16_c2_bm_bist (same 64 declared columns at the same x pitch; the region gaps
+# shrink to 22.5 and 20.9 um, so region_break is now 15 um, still above the 8.84 um column pitch), from
 # 215philadphia/tickertape-sram-smoke, itself from WilliamZhang20/protocol-emulator
 # (Apache-2.0), modeled on kdp1965/ihp-um-janestreet-prism odb_stripes.py.
 #
@@ -105,7 +107,7 @@ def extend(reader, layer, min_pairs):
     full_tol = int(1.0 * dbu)
     # Corridor wider than this is a region break (wide OBS), not a pin slot.
     max_corridor_um = 4.0
-    region_break_um = 20.0
+    region_break_um = 15.0   # 512x16 region gaps are 20.9 / 22.5 um; columns inside a region <= 8.84 um
 
     def clear_of_rails(x0, x1, nn):
         other = "VGND" if nn == "VPWR" else "VPWR"
@@ -173,7 +175,7 @@ def extend(reader, layer, min_pairs):
         if len(corridors) < 6:
             raise click.ClickException(
                 f"{inst.getName()}: only {len(corridors)} declared Metal4 power "
-                f"columns; expected 48 on the 2P 256x16 macro"
+                f"columns; expected 48 on the 2P 256x16 / 512x16 macros"
             )
         return sorted(corridors)
 

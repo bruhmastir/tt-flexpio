@@ -4,7 +4,8 @@
 // Each port: a synchronous read (address in on a clock edge, data out after it, held while ren = 0)
 // and a write. Two builds with the same instruction timing:
 //   USE_SRAM = 0: flip-flops (instruction_memory.v), registered write ports + forwarding.
-//   USE_SRAM = 1: the IHP 2-port SRAM macro RM_IHPSG13_2P_256x16_c2_bm_bist (ADDR_W must be 8).
+//   USE_SRAM = 1: the IHP 2-port SRAM macro RM_IHPSG13_2P_512x16_c2_bm_bist (ADDR_W must be 9;
+//   step 11: 512 words, the 9th bit is the page, see program_counter.v).
 module imem #(
 	parameter ADDR_W   = 7,
 	parameter USE_SRAM = 0
@@ -57,7 +58,7 @@ module imem #(
 			// All of this uses only the registered write signals.
 			// ---------------------------------------------------------------------------------
 			reg         we0_q, we1_q;
-			reg  [7:0]  waddr0_q, waddr1_q;
+			reg  [ADDR_W-1:0] waddr0_q, waddr1_q;
 			reg  [15:0] wdata0_q, wdata1_q;
 			always @(posedge clk) begin
 				we0_q    <= we0;
@@ -69,8 +70,8 @@ module imem #(
 			end
 
 			wire        we1_ok = we1_q && !(we0_q && (waddr0_q == waddr1_q));   // port 0 wins
-			wire [7:0]  addr0  = we0_q ? waddr0_q : raddr0;
-			wire [7:0]  addr1  = we1_q ? waddr1_q : raddr1;
+			wire [ADDR_W-1:0] addr0 = we0_q ? waddr0_q : raddr0;
+			wire [ADDR_W-1:0] addr1 = we1_q ? waddr1_q : raddr1;
 			wire        rd0    = ren0 && !we0_q;
 			wire        rd1    = ren1 && !we1_q;
 
@@ -94,7 +95,7 @@ module imem #(
 			reg         fsrc0_q, fsrc1_q;    // 0: port 0's write, 1: port 1's
 			reg         fnew0_q, fnew1_q;    // forwarded at the last edge: data is in lw*
 			reg  [15:0] fwd0_data, fwd1_data;
-			reg  [7:0]  ra0_q, ra1_q;        // address the output shows
+			reg  [ADDR_W-1:0] ra0_q, ra1_q;  // address the output shows
 
 			// A write lands on the held address (port 0 first: port 0 wins)
 			wire hit00 = we0_q && (waddr0_q == ra0_q);
@@ -140,7 +141,7 @@ module imem #(
 			// powers up random) and preload program.hex if the bench has one
 			integer i;
 			initial begin
-				for (i = 0; i < 256; i = i + 1)
+				for (i = 0; i < (1 << ADDR_W); i = i + 1)
 					u_sram.i_SRAM_2P_behavioral_bm_bist.mem_arr[i] = 16'h0000;
 				$readmemh("program.hex", u_sram.i_SRAM_2P_behavioral_bm_bist.mem_arr);
 			end
@@ -151,7 +152,7 @@ module imem #(
 			assign instr0 = fwd0_q ? fwd0_now : dout0;
 			assign instr1 = fwd1_q ? fwd1_now : dout1;
 
-			RM_IHPSG13_2P_256x16_c2_bm_bist u_sram (
+			RM_IHPSG13_2P_512x16_c2_bm_bist u_sram (
 				.A_CLK       (clk),
 				.A_MEN       (1'b1),
 				.A_WEN       (we0_q),
@@ -166,7 +167,7 @@ module imem #(
 				.A_BIST_MEN  (1'b0),
 				.A_BIST_WEN  (1'b0),
 				.A_BIST_REN  (1'b0),
-				.A_BIST_ADDR (8'h00),
+				.A_BIST_ADDR (9'h000),
 				.A_BIST_DIN  (16'h0000),
 				.A_BIST_BM   (16'h0000),
 				.B_CLK       (clk),
@@ -183,7 +184,7 @@ module imem #(
 				.B_BIST_MEN  (1'b0),
 				.B_BIST_WEN  (1'b0),
 				.B_BIST_REN  (1'b0),
-				.B_BIST_ADDR (8'h00),
+				.B_BIST_ADDR (9'h000),
 				.B_BIST_DIN  (16'h0000),
 				.B_BIST_BM   (16'h0000)
 			);

@@ -111,11 +111,17 @@ class Host:
             self._set_ui_bit(3, self.dbg_core)
             await self.clks(SETTLE - 1)
 
-    async def set_load(self, v, config=0):
+    async def set_load(self, v, config=0, page=0):
         """LOAD (ui[5]). When LOAD rises the chip latches CONFIG (ui[4]): 1 = config registers,
-        0 = program memory. ui[4] is also a debug-view bit, so set it explicitly before LOAD rises."""
+        0 = program memory, and the memory page (ui[0], step 11: 0 = words 0-255, 1 = 256-511).
+        Both pins have other uses, so set them explicitly before LOAD rises. ui[5] is also a
+        debug-view bit: if a view left it high, drop it first so LOAD really rises."""
         if v:
+            if (self.ui >> 5) & 1:
+                self._set_ui_bit(5, 0)
+                await self.clks(SETTLE)
             self._set_ui_bit(4, config)
+            self._set_ui_bit(0, page)
             await self.clks(SETTLE)
         self._set_ui_bit(5, v)
         await self.clks(SETTLE)
@@ -159,9 +165,9 @@ class Host:
         lo = await self.read_byte()
         return None if hi is None or lo is None else (hi << 8) | lo
 
-    async def load(self, prog, addr=0, verify=True):
-        """Halted: load prog at addr, then (optionally) read it back and check it."""
-        await self.set_load(1)
+    async def load(self, prog, addr=0, verify=True, page=0):
+        """Halted: load prog at addr of `page`, then (optionally) read it back and check it."""
+        await self.set_load(1, page=page)
         await self.send_byte(addr)
         for w in prog:
             await self.send_word(w)
@@ -1371,7 +1377,7 @@ async def test_config(dut):
 
 
 # --------------------------------------------------------------------------------------------------
-# Two cores (step 6b part 6). Core 0 (at 0) squares pin 0, core 1 (at 0x80) squares pin 4, each with
+# Two cores (step 6b part 6). Core 0 (at 0) squares pin 0, core 1 (at 256, page 1) squares pin 4, each with
 # its own period. Pins 7-4 belong to core 1 (host config). Checks: both run at once and each stays
 # cycle-exact; neither touches the other's pins (core 1 also uses ZERO and Z modes); halting ONE core
 # leaves the other untouched (no glitch, same period) and releases only the halted core's pins;
@@ -1388,7 +1394,6 @@ loop:   OUT_I 1, 0x01
 """
 
 ASM_CORE1_SQ = """
-        .org  0x80
         LDI   R1, 0xF0
         OUT_P R0, R1, Z      ; pins 7-4 = 0 (outputs), unselected pins released: only core 1's may change
         LDI   R2, 0x10
@@ -1432,7 +1437,7 @@ async def record(h, n):
 async def load_two_cores(h):
     await h.set_halt(1)
     await h.load(assemble(ASM_CORE0_SQ))
-    await h.load(assemble(ASM_CORE1_SQ)[0x80:], addr=0x80)
+    await h.load(assemble(ASM_CORE1_SQ), page=1)
     await h.write_config(0x01, 0xF0)   # pins 7-4 to core 1
     await h.write_config(0x00, 0x03)   # both cores enabled
     await h.run()
@@ -1454,19 +1459,20 @@ async def test_dual_core(dut):
             int(all(p[4:7] == "zzz" for p in pads)), 1)
     h.check("pins 7-5 held at 0 by core 1", int(all(p[0:3] == "000" for p in pads[20:])), 1)
 
-    # Debug view follows ui[3]: core 1's R5 = 55, core 0's R5 = 00; core 1's PC is >= 0x80
+    # Debug view follows ui[3]: core 1's R5 = 55, core 0's R5 = 00; core 1 runs in page 1
+    # (status page 1 bit 5), core 0 in page 0
     await h.set_view(V_REG, 5)
     h.check("debug core 0: R5", h.uo(), 0x00)
     h.dbg_core = 1
     h._set_ui_bit(3, 1)
     await h.clks(SETTLE)
     h.check("debug core 1: R5", h.uo(), 0x55)
-    await h.set_view(V_PC)
-    h.check("debug core 1: PC in core 1's half", int(h.uo() >= 0x80), 1)
+    await h.set_view(V_STATUS, 1)
+    h.check("debug core 1: code and data page 1", h.uo() & 0x30, 0x30)
     h.dbg_core = 0
     h._set_ui_bit(3, 0)
-    await h.set_view(V_PC)
-    h.check("debug core 0: PC in core 0's half", int(h.uo() < 0x80), 1)
+    await h.set_view(V_STATUS, 1)
+    h.check("debug core 0: code and data page 0", h.uo() & 0x30, 0x00)
     h.summary()
 
 
@@ -1529,7 +1535,6 @@ wait:   OUT_P R1, R1          ; try to drive pin 4 high every 4 cycles (ignored 
         JMP   wait
 """
     c1 = """
-        .org  0x80
         LDI   R1, 0x10
         OUT_P R0, R1          ; pin 4 = 0
         DELAY 100
@@ -1540,7 +1545,7 @@ park:   JMP   park
     h = await start(dut)
     await h.set_halt(1)
     await h.load(assemble(c0))
-    await h.load(assemble(c1)[0x80:], addr=0x80)
+    await h.load(assemble(c1), page=1)
     await h.write_config(0x01, 0x10)
     await h.write_config(0x00, 0x03)
     await h.run()
@@ -1558,7 +1563,6 @@ park:   JMP   park
 # reload lands in core 1's half only (core 0's program reads back unchanged afterwards).
 # --------------------------------------------------------------------------------------------------
 ASM_CORE1_SQ_FAST = """
-        .org  0x80
         LDI   R2, 0x10
 loop:   OUT_P R2, R2
         DELAY 4
@@ -1583,8 +1587,8 @@ async def test_nibble_load(dut):
     await h.set_load(1)
     await h._nibble_strobe(0x8)
     await h.set_load(0)
-    prog = assemble(ASM_CORE1_SQ_FAST)[0x80:]
-    await h.load(prog, addr=0x80)         # nibbles; load() also reads back and checks every word
+    prog = assemble(ASM_CORE1_SQ_FAST)
+    await h.load(prog, page=1)            # nibbles; load() also reads back and checks every word
     h.set_resume(0)
     await h.set_halt(0)
     pads = await rec
@@ -1644,11 +1648,11 @@ async def test_nibble_load_core0(dut):
 
     # Core 1's program is untouched: read it back with an all-core halt
     await h.set_halt(1)
-    await h.set_load(1)
-    await h.send_byte(0x80)
+    await h.set_load(1, page=1)
+    await h.send_byte(0x00)
     await h.set_load(0)
-    for i, w in enumerate(assemble(ASM_CORE1_SQ)[0x80:]):
-        h.check(f"core 1 program intact @{0x80 + i:02x}", await h.read_word(), w, 16)
+    for i, w in enumerate(assemble(ASM_CORE1_SQ)):
+        h.check(f"core 1 program intact @1:{i:02x}", await h.read_word(), w, 16)
     h.summary()
 
 
@@ -1666,7 +1670,7 @@ async def view_core(h, core, view, reg=0):
 async def run_two(h, c0, c1, owners=0xF0):
     await h.set_halt(1)
     await h.load(assemble(c0))
-    await h.load(assemble(c1)[0x80:], addr=0x80)
+    await h.load(assemble(c1), page=1)
     await h.write_config(0x01, owners)   # pins 7-4 to core 1
     await h.write_config(0x00, 0x03)     # both cores enabled
     await h.run()
@@ -1693,7 +1697,6 @@ ASM_MB_C0 = """
 park:   JMP   park
 """
 ASM_MB_C1 = """
-        .org  0x80
         DELAY 2000
         DELAY 2000
         RECV  R1, 0
@@ -1716,8 +1719,8 @@ async def test_mailbox(dut):
     await h.clks(100)
     # Phase A: core 1 asleep, core 0 stalled on its third SEND
     h.check("A: core 0 status page 0: stalled on SEND", await view_core(h, 0, V_STATUS, 0), 0x01)
-    h.check("A: core 0 page 1: 2 messages queued to core 1", await view_core(h, 0, V_STATUS, 1), 0x02)
-    h.check("A: core 1 page 1: 2 messages waiting", await view_core(h, 1, V_STATUS, 1), 0x08)
+    h.check("A: core 0 page 1: 2 messages queued to core 1", (await view_core(h, 0, V_STATUS, 1) & 0x0F), 0x02)
+    h.check("A: core 1 page 1: 2 messages waiting", (await view_core(h, 1, V_STATUS, 1) & 0x0F), 0x08)
     h.check("A: core 0 MBOX OUT (queue full)", await view_core(h, 0, V_REG, 6), 0x02)
     h.check("A: core 0 MBOX IN (nothing)", await view_core(h, 0, V_REG, 7), 0x00)
     h.check("pages 2-7 read 0", await view_core(h, 0, V_STATUS, 2), 0x00)
@@ -1727,7 +1730,7 @@ async def test_mailbox(dut):
     h.check("B: core 0 R2 not written while RECV waits", await view_core(h, 0, V_REG, 2), 0x5A)
     for r, v in ((1, 0x00), (2, 0xA5), (3, 0x3C), (4, 0x00)):
         h.check(f"B: core 1 R{r}", await view_core(h, 1, V_REG, r), v)
-    h.check("B: queues empty", await view_core(h, 1, V_STATUS, 1), 0x00)
+    h.check("B: queues empty", (await view_core(h, 1, V_STATUS, 1) & 0x0F), 0x00)
     # End: the reply arrived, the invalid RECV and SEND did nothing and did not stall
     await h.clks(t0 + 8700 - h.cyc)
     h.check("end: core 0 R2 = reply", await view_core(h, 0, V_REG, 2), 0x99)
@@ -1752,7 +1755,6 @@ loop:   SEND  1, R1
         JMP   loop
 """
 ASM_MBL_C1 = """
-        .org  0x80
 loop:   RECV  R2, 0
         RECV  R2, 0
         OUT_I 1, 0x10
@@ -1799,7 +1801,6 @@ ASM_MBR_C0 = """
 park:   JMP   park
 """
 ASM_MBR_C1 = """
-        .org  0x80
 park:   JMP   park
 """
 
@@ -1809,20 +1810,20 @@ async def test_mailbox_restart(dut):
     h = await start(dut)
     await run_two(h, ASM_MBR_C0, ASM_MBR_C1)
     await h.clks(50)
-    h.check("2 messages waiting at core 1", await view_core(h, 1, V_STATUS, 1), 0x08)
+    h.check("2 messages waiting at core 1", (await view_core(h, 1, V_STATUS, 1) & 0x0F), 0x08)
     await h.set_halt(1, core=1)
     h.set_resume(1)
     await h.set_halt(0)
-    h.check("resume of core 1 keeps them", await view_core(h, 1, V_STATUS, 1), 0x08)
+    h.check("resume of core 1 keeps them", (await view_core(h, 1, V_STATUS, 1) & 0x0F), 0x08)
     await h.set_halt(1, core=1)
     h.set_resume(0)
     await h.set_halt(0)
-    h.check("restart of core 1 empties its inbox", await view_core(h, 1, V_STATUS, 1), 0x00)
-    h.check("core 0 sees its queue empty", await view_core(h, 0, V_STATUS, 1), 0x00)
+    h.check("restart of core 1 empties its inbox", (await view_core(h, 1, V_STATUS, 1) & 0x0F), 0x00)
+    h.check("core 0 sees its queue empty", (await view_core(h, 0, V_STATUS, 1) & 0x0F), 0x00)
     h.summary()
 
 
-# Full-duplex UART bridge on two cores (test/assembling/uart_full_duplex.asm): core 0 receives on
+# Full-duplex UART bridge on two cores (test/assembling/uart_full_duplex_rx.asm and _tx.asm): core 0 receives on
 # pin 1 and SENDs each byte to core 1, which transmits it on pin 4. The host sends its bytes back
 # to back (no idle time between frames, which one core alone cannot follow), including a stretch 2 %
 # fast and 2 % slow, while core 1 is already transmitting earlier bytes. Every byte must come out
@@ -1831,12 +1832,10 @@ async def test_mailbox_restart(dut):
 @cocotb.test()
 async def test_uart_full_duplex(dut):
     h = await start(dut)
-    prog = assemble_file("uart_full_duplex.asm")
     h.set_uio_bit(1, 1)                       # RX line idles high
     await h.set_halt(1)
-    end0 = next(i for i in range(0x80, 0, -1) if prog[i - 1] != 0)
-    await h.load(prog[:end0])
-    await h.load(prog[0x80:], addr=0x80)
+    await h.load(assemble_file("uart_full_duplex_rx.asm"))
+    await h.load(assemble_file("uart_full_duplex_tx.asm"), page=1)
     await h.write_config(0x01, 0x10)          # pin 4 (TX) to core 1
     await h.write_config(0x00, 0x03)          # both cores enabled
     await h.run(V_STATUS, 1)
@@ -1868,4 +1867,143 @@ async def test_uart_full_duplex(dut):
     dut._log.info(f"worst edge error inside a frame: {worst * 100:.2f}% of a bit")
     h.check("edge timing within 2% of a bit", int(worst <= UART_TOL), 1)
     h.check("queues empty at the end (status page 1, core 0)", h.uo(), 0x00)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
+# Pages (step 11, 512 words). Core 0 alone. Page 0 and page 1 both hold code at 0x10 and 0x40
+# (decoys in the wrong page), so every check shows which page ran:
+#   PAGE CODE, 1 only affects the next TAKEN jump (a not-taken JMPA and plain stepping stay in
+#   page 0); CALL lands in page 1 and RET comes back to page 0 and resets the pending page (the JMP
+#   after it stays in page 0); PAGE DATA, 1 makes STORE write page 1; JMP to the stored word runs
+#   it there; stepping past 255 wraps to 0 inside page 1.
+# --------------------------------------------------------------------------------------------------
+ASM_PAGE0 = """
+        PAGE  CODE, 1
+        LDI   R2, 0x11
+        LDI   R3, 0
+        JMPA  R2, R3, NEZ     ; not taken: stays in page 0
+        LDI   R5, 0x22
+        CALL  0x10            ; page 1
+        LDI   R7, 0x33        ; back from RET in page 0
+        JMP   0x20            ; RET set the pending page to 0: stays in page 0
+        .org  0x10
+        LDI   R6, 0xBB        ; decoy
+        RET
+        .org  0x20
+        PAGE  DATA, 1
+        LDI   R1, 0x40
+        LDI   R2, 0x84
+        LDI   R3, 0x99
+        STORE R1, R2, R3      ; page 1 @40 = 8499 = LDI R4, 0x99
+        PAGE  CODE, 1
+        JMP   0x40
+        .org  0x40
+        LDI   R4, 0x55        ; decoy
+p0:     JMP   p0
+        .org  0x50
+        RET                   ; subroutine in page 0, called from page 1
+"""
+ASM_PAGE1 = """
+        LDI   R1, 0xA1        ; reached only by the wrap inside page 1
+        PAGE  CODE, 0
+        CALL  0x50            ; from page 1 into page 0 ...
+        LDI   R2, 0x12        ; ... and RET back to page 1
+        PAGE  DATA, 0         ; code page 1, data page 0
+pa:     JMP   pa
+        .org  0x10
+        LDI   R6, 0x66
+        RET
+        .org  0x40
+        NOP                   ; replaced by the STORE
+        JMP   0xFE
+        .org  0xFE
+        NOP
+        NOP                   ; 0xFF: the next fetch is page 1 @00
+"""
+
+
+@cocotb.test()
+async def test_paging(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_PAGE0))
+    await h.load(assemble(ASM_PAGE1), page=1)
+    await h.run()
+    await h.clks(200)
+    for r, v, what in ((5, 0x22, "not-taken JMPA kept page 0"), (6, 0x66, "CALL went to page 1"),
+                       (7, 0x33, "RET came back to page 0"), (4, 0x99, "STORE wrote page 1, JMP ran it there"),
+                       (1, 0xA1, "255 wrapped to 0 inside page 1"),
+                       (2, 0x12, "CALL from page 1 returned to page 1")):
+        h.check(f"R{r}: {what}", await view_core(h, 0, V_REG, r), v)
+    h.check("status page 1: code page 1, data page 0", await view_core(h, 0, V_STATUS, 1) & 0x30, 0x20)
+    await h.set_halt(1)
+    await h.set_load(1, page=0)
+    await h.send_byte(0x40)
+    await h.set_load(0)
+    h.check("page 0 @40 untouched by the STORE", await h.read_word(), 0x8455, 16)
+    await h.set_load(1, page=1)
+    await h.send_byte(0x40)
+    await h.set_load(0)
+    h.check("page 1 @40 = stored word", await h.read_word(), 0x8499, 16)
+    # Restart: back to page 0 address 0, and stepping on stays in page 0. A new program there parks
+    # in page 0; page 1 @00-01 hold other code.
+    await h.load(assemble("LDI R3, 0x5A\nLDI R6, 0x6B\npark: JMP park"))
+    await h.run(resume=0)
+    await h.clks(20)
+    h.check("restart: ran page 0 @00", await view_core(h, 0, V_REG, 3), 0x5A)
+    h.check("restart: stepped on in page 0", await view_core(h, 0, V_REG, 6), 0x6B)
+    h.check("restart: code and data page 0", await view_core(h, 0, V_STATUS, 1) & 0x30, 0x00)
+    h.summary()
+
+
+# Halt and resume around page-crossing jumps, and restart of core 1 into its own page. Core 0 loops
+# between page 0 @20 and page 1 @30 (PAGE CODE + JMP each way); the same addresses in the other page
+# are decoys that set R7 = EE. Core 0 is halted alone and resumed 12 times, 1 cycle further on each
+# time, so the halt lands on every point of the loop (bubbles after the jumps included). Core 1
+# runs in page 1 @00 and is restarted alone: it must start again in page 1, not page 0.
+ASM_PGR0 = """
+        JMP   0x20
+        .org  0x20
+        PAGE  CODE, 1
+        JMP   0x30
+        .org  0x30
+        LDI   R7, 0xEE        ; decoy
+d0:     JMP   d0
+"""
+ASM_PGR1 = """
+        ADD   R3, R3, R5      ; core 1: R3 counts its starts (R5 = 0 on the very first)
+        LDI   R5, 1
+c1:     JMP   c1
+        .org  0x20
+        LDI   R7, 0xEE        ; decoy
+d1:     JMP   d1
+        .org  0x30
+        PAGE  CODE, 0
+        JMP   0x20
+"""
+
+
+@cocotb.test()
+async def test_paging_resume(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_PGR0))
+    await h.load(assemble(ASM_PGR1), page=1)
+    await h.write_config(0x00, 0x03)
+    await h.run()
+    for k in range(12):
+        await h.clks(k)
+        await h.set_halt(1, core=0)
+        h.set_resume(1)
+        await h.set_halt(0)
+    await h.clks(20)
+    h.check("core 0: no decoy ran after 12 resumes", await view_core(h, 0, V_REG, 7), 0x00)
+    h.check("core 1: started once", await view_core(h, 1, V_REG, 3), 0x00)
+    await h.set_halt(1, core=1)
+    h.set_resume(0)
+    await h.set_halt(0)
+    await h.clks(20)
+    h.check("core 1: restart ran page 1 @00 again", await view_core(h, 1, V_REG, 3), 0x01)
+    h.check("core 1: no decoy", await view_core(h, 1, V_REG, 7), 0x00)
     h.summary()

@@ -23,6 +23,7 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     SEND  n, Rs                 queue Rs to core n (stalls while that queue is full)
     RECV  Rd, n                 Rd = oldest message from core n (stalls while there is none)
     MBOX  Rd, IN | OUT          IN: bit k = message from core k waiting; OUT: bit k = queue to core k full
+    PAGE  CODE | DATA, n        CODE: the next taken JMP/CALL/JMPA/JMPB goes to page n; DATA: STORE writes page n
     LDI   Rd, imm|label         8-bit immediate (a label gives its address)
     MOV   Rd, Rs
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb
@@ -42,7 +43,7 @@ MEM_WORDS = 256
 
 OPCODES = {
     "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "PINOWN": 0b00110, "OUT_I": 0b00111,
-    "WAIT": 0b01000, "DELAY": 0b01001, "MBOX": 0b01010, "RATE": 0b01100, "STORE": 0b01101,
+    "WAIT": 0b01000, "DELAY": 0b01001, "MBOX": 0b01010, "PAGE": 0b01011, "RATE": 0b01100, "STORE": 0b01101,
     "SEND": 0b01110, "RECV": 0b01111,
     "LDI": 0b10000, "MOV": 0b10001,
     "XOR": 0b10010, "NOT": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
@@ -230,6 +231,12 @@ def assemble(text):
             if d not in ("IN", "OUT"):
                 err(f"unknown direction '{args[1]}' (use IN, OUT)")
             words.append(_fields(op, reg(args[0]), low=1 if d == "OUT" else 0))
+        elif op == "PAGE":
+            need(2)
+            which = args[0].upper()
+            if which not in ("CODE", "DATA"):
+                err(f"unknown page kind '{args[0]}' (use CODE, DATA)")
+            words.append((OPCODES[op] << 11) | ((which == "DATA") << 10) | num(args[1], 0, 1, "page"))
         elif op == "LDI":
             need(2)
             words.append((OPCODES[op] << 11) | (reg(args[0]) << 8) | num(args[1], -128, 255, "immediate") & 0xFF)

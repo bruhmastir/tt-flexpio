@@ -20,9 +20,10 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// Parameters
 	// =========================================================================
-	localparam ADDR_W    = 8;
+	localparam ADDR_W    = 8;          // Address width in the ISA (jump targets, STORE, loader address byte)
+	localparam MEM_AW    = ADDR_W + 1; // Memory address = {page, address}: 512 words (step 11)
 	localparam NUM_CORES = 2; // Set to 1 or 2
-	localparam USE_SRAM  = 1; // 1 = IHP 2-port SRAM macro (needs ADDR_W = 8), 0 = flip-flop memory
+	localparam USE_SRAM  = 1; // 1 = IHP 2-port SRAM macro 512x16 (needs MEM_AW = 9), 0 = flip-flop memory
 	localparam MBOX_DEPTH = 2; // Messages per mailbox queue: 2, or 1 if area or timing needs it
 
 	// =========================================================================
@@ -109,6 +110,14 @@ module tt_um_bruhmastir_flexpio (
 	wire cfg_we      = load_we &&  config_mode && !one_core_q;   // config only in all-core mode
 	wire mem_load_we = load_we && !config_mode;   // to the memory port mux
 
+	// Loader page (step 11): latched from ui[0] when LOAD rises, like CONFIG from ui[4]. ui[0] carries
+	// no nibble data at that moment (nibbles only count on STROBE edges), so this works in both modes.
+	reg ld_page;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n)         ld_page <= 1'b0;
+		else if (load_rise) ld_page <= ui_in_sync2[0];
+	end
+
 	wire [NUM_CORES-1:0] enabled;
 	wire [7:0]           cfg_owners;
 	wire                 cfg_owner_we;
@@ -157,10 +166,10 @@ module tt_um_bruhmastir_flexpio (
 	wire [7:0]        readback_byte;
 
 	// Instruction Memory
-	wire [ADDR_W-1:0] imem_waddr0;
+	wire [MEM_AW-1:0] imem_waddr0;
 	wire [15:0]       imem_wdata0;
 	wire              imem_we0;
-	wire [ADDR_W-1:0] imem_raddr0;
+	wire [MEM_AW-1:0] imem_raddr0;
 	wire              imem_ren0;
 	wire [15:0]       instr0;
 	wire [15:0]       instr1;
@@ -173,11 +182,13 @@ module tt_um_bruhmastir_flexpio (
 	// =========================================================================
 	// Per-Core Interconnect Arrays (0 to NUM_CORES-1)
 	// =========================================================================
-	wire [ADDR_W-1:0] core_pc_f         [0:NUM_CORES-1];
+	wire [MEM_AW-1:0] core_pc_f         [0:NUM_CORES-1];   // {page, address}
 	wire [ADDR_W-1:0] core_pc_e         [0:NUM_CORES-1];
 	wire              core_imem_ren     [0:NUM_CORES-1];
 	wire              core_imem_we      [0:NUM_CORES-1];
-	wire [ADDR_W-1:0] core_imem_waddr   [0:NUM_CORES-1];
+	wire [MEM_AW-1:0] core_imem_waddr   [0:NUM_CORES-1];
+	wire              core_page_e       [0:NUM_CORES-1];
+	wire              core_dpage        [0:NUM_CORES-1];
 	wire [15:0]       core_imem_wdata   [0:NUM_CORES-1];
 
 	wire              core_pin_update   [0:NUM_CORES-1];
@@ -213,13 +224,13 @@ module tt_um_bruhmastir_flexpio (
 	genvar i;
 	generate
 		for (i = 0; i < NUM_CORES; i = i + 1) begin : gen_cores
-			// Core 0 starts at 0; Core 1 starts halfway through IMEM (e.g., 128 for ADDR_W=8)
-			localparam [ADDR_W-1:0] CORE_START = (i == 0) ? {ADDR_W{1'b0}}
-			                                           : ({{(ADDR_W-1){1'b0}}, 1'b1} << (ADDR_W - 1));
+			// Core i starts at address 0 of page i (core 0 at 0, core 1 at 256): each core has
+			// 256 words of its own and can still reach the other page on purpose (step 11)
 
 			pio_core #(
 				.ADDR_W     (ADDR_W),
-				.START_ADDR (CORE_START)
+				.START_ADDR (0),
+				.START_PAGE (i)
 			) u_core (
 				.clk          (clk),
 				.rst_n        (rst_n),
@@ -257,6 +268,8 @@ module tt_um_bruhmastir_flexpio (
 				.send_stall   (core_send_stall[i]),
 				.recv_stall   (core_recv_stall[i]),
 				.pc_e         (core_pc_e[i]),
+				.page_e       (core_page_e[i]),
+				.dpage        (core_dpage[i]),
 				.dbg_reg      (dbg_reg),
 				.dbg_reg_data (core_dbg_reg_data[i]),
 				.delay_stall  (core_delay_stall[i]),
@@ -308,37 +321,39 @@ module tt_um_bruhmastir_flexpio (
 		end
 	endgenerate
 
-	assign imem_raddr0 = halt_imem_q[0] ? load_raddr : core_pc_f[0];
+	wire [MEM_AW-1:0] ld_raddr = {ld_page, load_raddr};
+	wire [MEM_AW-1:0] ld_waddr = {ld_page, load_waddr};
+	assign imem_raddr0 = halt_imem_q[0] ? ld_raddr : core_pc_f[0];
 	assign imem_ren0   = halt_c[0]      ? 1'b1       : core_imem_ren[0];
 	assign imem_we0    = halt_c[0]      ? (mem_load_we && ld_port[0]) : core_imem_we[0];
-	assign imem_waddr0 = halt_c[0]      ? load_waddr : core_imem_waddr[0];
+	assign imem_waddr0 = halt_c[0]      ? ld_waddr : core_imem_waddr[0];
 	assign imem_wdata0 = halt_c[0]      ? load_wdata : core_imem_wdata[0];
 
-	wire [ADDR_W-1:0] imem_raddr1;
+	wire [MEM_AW-1:0] imem_raddr1;
 	wire              imem_ren1, imem_we1;
-	wire [ADDR_W-1:0] imem_waddr1;
+	wire [MEM_AW-1:0] imem_waddr1;
 	wire [15:0]       imem_wdata1;
 	wire [15:0]       instr_ld;      // the word the loader reads back
 	generate
 		if (NUM_CORES == 2) begin : gen_port1
-			assign imem_raddr1 = halt_imem_q[1] ? load_raddr : core_pc_f[1];
+			assign imem_raddr1 = halt_imem_q[1] ? ld_raddr : core_pc_f[1];
 			assign imem_ren1   = halt_c[1]      ? 1'b1       : core_imem_ren[1];
 			assign imem_we1    = halt_c[1]      ? (mem_load_we && ld_port[1]) : core_imem_we[1];
-			assign imem_waddr1 = halt_c[1]      ? load_waddr : core_imem_waddr[1];
+			assign imem_waddr1 = halt_c[1]      ? ld_waddr : core_imem_waddr[1];
 			assign imem_wdata1 = halt_c[1]      ? load_wdata : core_imem_wdata[1];
 			assign instr_ld    = ld_port[1] ? instr1 : instr0;
 		end else begin : gen_port1_off
-			assign imem_raddr1 = {ADDR_W{1'b0}};
+			assign imem_raddr1 = {MEM_AW{1'b0}};
 			assign imem_ren1   = 1'b0;
 			assign imem_we1    = 1'b0;
-			assign imem_waddr1 = {ADDR_W{1'b0}};
+			assign imem_waddr1 = {MEM_AW{1'b0}};
 			assign imem_wdata1 = 16'h0000;
 			assign instr_ld    = instr0;
 		end
 	endgenerate
 
 	imem #(
-		.ADDR_W   (ADDR_W),
+		.ADDR_W   (MEM_AW),
 		.USE_SRAM (USE_SRAM)
 	) u_instr_mem (
 		.clk    (clk),
@@ -492,15 +507,16 @@ module tt_um_bruhmastir_flexpio (
 	                    || core_recv_stall[dbg_c] || core_send_stall[dbg_c];
 	// Status view pages, picked by ui[2:0] (the register number is unused in this view):
 	//   page 0: delay, wait, serial busy, return-stack depth, stalled on RECV, stalled on SEND
-	//   page 1: [7:6] memory faults (step 8, 0 for now), [3:2] messages waiting from the other core,
-	//           [1:0] messages in my queue to it
+	//   page 1: [7:6] memory faults (step 8, 0 for now), [5] code page of the PC shown, [4] data page,
+	//           [3:2] messages waiting from the other core, [1:0] messages in my queue to it
 	//   pages 2-7: 0
 	reg  [7:0] core_status_view;
 	always @(*) begin
 		case (dbg_reg)
 			3'd0:    core_status_view = {core_delay_stall[dbg_c], core_wait_stall[dbg_c], core_busy[dbg_c],
 			                             core_stack_depth[dbg_c], core_recv_stall[dbg_c], core_send_stall[dbg_c]};
-			3'd1:    core_status_view = {4'b0000, mb_in_cnt[dbg_c*2 +: 2], mb_out_cnt[dbg_c*2 +: 2]};
+			3'd1:    core_status_view = {2'b00, core_page_e[dbg_c], core_dpage[dbg_c],
+			                             mb_in_cnt[dbg_c*2 +: 2], mb_out_cnt[dbg_c*2 +: 2]};
 			default: core_status_view = 8'h00;
 		endcase
 	end

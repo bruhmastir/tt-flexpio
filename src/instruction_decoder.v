@@ -36,6 +36,9 @@ module instruction_decoder (
 	output wire        is_mbox,           // MBOX Rd, IN/OUT: writes Rd through the I/O-unit source
 	output wire [2:0]  mbox_core,         // Other core: SEND [10:8], RECV [7:5]
 	output wire        mbox_out,          // MBOX: [0] 0 = IN bitmap, 1 = OUT bitmap
+	output wire        is_page,           // PAGE (step 11)
+	output wire        page_data,         // PAGE: [10] 0 = code page (next taken jump), 1 = data page (STORE)
+	output wire        page_val,          // PAGE: [0] the page
 	
 	// Control outputs to Pin I/O / Wait / Delay Logic
 	output wire        is_wait,         // WAIT instruction
@@ -68,7 +71,7 @@ module instruction_decoder (
 	reg op_ldi, op_mov;
 	reg op_xor, op_not, op_add, op_sub, op_and, op_or;
 	reg op_call, op_ret, op_jmp, op_jmpa, op_jmpb;
-	reg op_send, op_recv, op_mbox;
+	reg op_send, op_recv, op_mbox, op_page;
 
 	always @(*) begin
 		{op_in_p, op_in_s, op_out_s, op_out_p, op_out_i,
@@ -77,7 +80,7 @@ module instruction_decoder (
 		 op_ldi, op_mov,
 		 op_xor, op_not, op_add, op_sub, op_and, op_or,
 		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb,
-		 op_send, op_recv, op_mbox} = 26'd0;
+		 op_send, op_recv, op_mbox, op_page} = 27'd0;
 
 		case (opcode)
 			OP_IN_P:  op_in_p  = 1'b1;
@@ -106,6 +109,7 @@ module instruction_decoder (
 			OP_SEND:  op_send  = 1'b1;
 			OP_RECV:  op_recv  = 1'b1;
 			OP_MBOX:  op_mbox  = 1'b1;
+			OP_PAGE:  op_page  = 1'b1;
 			default:  ;        // Unassigned opcode: no flags, no side effects
 		endcase
 	end
@@ -196,5 +200,10 @@ module instruction_decoder (
 	assign is_mbox   = op_mbox;
 	assign mbox_core = instr[11] ? reg1 : reg0;   // opcode bit 0: SEND (0) n in [10:8], RECV (1) n in [7:5]
 	assign mbox_out  = instr[0];
+
+	// Pages (step 11)
+	assign is_page   = op_page;
+	assign page_data = instr[10];
+	assign page_val  = instr[0];
 
 endmodule
