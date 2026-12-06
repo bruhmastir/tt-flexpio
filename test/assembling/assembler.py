@@ -8,6 +8,7 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
 
     .equ  TX, 0                 named constant
     .org  200                   continue at address 200 (the gap is filled with NOP = 0x0000)
+    .word 0x1234, 7, label      raw 16-bit data words (for LOAD tables)
     loop:                       label (may share a line with an instruction)
 
     IN_P  Rd, Rmask             Rd = pins & Rmask
@@ -27,7 +28,8 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     LDI   Rd, imm|label         8-bit immediate (a label gives its address)
     MOV   Rd, Rs
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb
-    NOT   Rd, Ra
+    NOT   Rd, Ra                SHR / ROR / SWAP Rd, Ra: shift right, rotate right, swap nibbles
+    LOAD  Rd, Ra, L | H         Rd = low / high byte of word [Ra] of the data page (3 cycles)
     JMP   label|addr            CALL label|addr     RET
     JMPA  Rtarget, Ra, EQZ | NEZ | BIT1 n | BIT0 n  (target address is in Rtarget)
     JMPB  Rtarget, Ra, Rb, EQ | NE | LT | GE        (unsigned compare)
@@ -42,13 +44,14 @@ import sys
 MEM_WORDS = 256
 
 OPCODES = {
-    "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "PINOWN": 0b00110, "OUT_I": 0b00111,
+    "LOAD": 0b00010, "IN_P": 0b00001, "IN_S": 0b00011, "OUT_S": 0b00100, "OUT_P": 0b00101, "PINOWN": 0b00110, "OUT_I": 0b00111,
     "WAIT": 0b01000, "DELAY": 0b01001, "MBOX": 0b01010, "PAGE": 0b01011, "RATE": 0b01100, "STORE": 0b01101,
     "SEND": 0b01110, "RECV": 0b01111,
     "LDI": 0b10000, "MOV": 0b10001,
-    "XOR": 0b10010, "NOT": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
+    "XOR": 0b10010, "NOT": 0b10011, "SHR": 0b10011, "ROR": 0b10011, "SWAP": 0b10011, "ADD": 0b10100, "SUB": 0b10101, "AND": 0b10110, "OR": 0b10111,
     "CALL": 0b11000, "RET": 0b11001, "JMP": 0b11010, "JMPA": 0b11100, "JMPB": 0b11101,
 }
+UNARY = {"NOT": 0b00, "SHR": 0b01, "ROR": 0b10, "SWAP": 0b11}
 OUT_MODES = {"HOLD": 0b00, "ZERO": 0b10, "Z": 0b11}
 JMPA_CONDS = {"EQZ": 0b00, "NEZ": 0b01, "BIT1": 0b10, "BIT0": 0b11}
 JMPB_CONDS = {"EQ": 0b00, "NE": 0b01, "LT": 0b10, "GE": 0b11}
@@ -122,6 +125,12 @@ def assemble(text):
             lines.append((no, op, [target - addr]))
             addr = target
             continue
+        if op == ".WORD":
+            if not args:
+                raise AsmError(f"line {no}: .word needs at least one value")
+            lines.append((no, op, args))
+            addr += len(args)
+            continue
         if op not in OPCODES and op != "NOP":
             raise AsmError(f"line {no}: unknown instruction '{parts[0]}'")
         lines.append((no, op, args))
@@ -135,6 +144,13 @@ def assemble(text):
     for no, op, args in lines:
         if op == ".ORG":
             words.extend([0] * args[0])   # pad with NOP (0x0000) up to the .org address
+            continue
+        if op == ".WORD":
+            for a in args:
+                v = _number(a, symbols)
+                if v is None or not -0x8000 <= v <= 0xFFFF:
+                    raise AsmError(f"line {no}: bad .word value '{a}'")
+                words.append(v & 0xFFFF)
             continue
 
         def err(msg):
@@ -243,9 +259,15 @@ def assemble(text):
         elif op == "MOV":
             need(2)
             words.append(_fields(op, reg(args[0]), reg(args[1])))
-        elif op == "NOT":
+        elif op in UNARY:
             need(2)
-            words.append(_fields(op, reg(args[0]), reg(args[1])))
+            words.append(_fields(op, reg(args[0]), reg(args[1]), low=UNARY[op]))
+        elif op == "LOAD":
+            need(3)
+            half = args[2].upper()
+            if half not in ("L", "H"):
+                err(f"unknown byte '{args[2]}' (use L, H)")
+            words.append(_fields(op, reg(args[0]), reg(args[1]), low=1 if half == "H" else 0))
         elif op in ("ADD", "SUB", "AND", "OR", "XOR"):
             need(3)
             words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2])))

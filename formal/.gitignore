@@ -1,0 +1,6 @@
+# SymbiYosys output folders
+*_prove/
+*_cover/
+*_cover_sram/
+imem_sram/
+imem_flops/

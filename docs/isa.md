@@ -26,6 +26,7 @@ Timing never depends on data, so a program's cycle count can be read off its lis
 | Everything not listed below | 1 |
 | `JMP`, `CALL`, `RET`, `JMPA`, `JMPB` | 2, taken or not |
 | `STORE` | 3 (execute, write, refetch) |
+| `LOAD` | 3 (execute = data read, refetch, register write) |
 | `DELAY N` (assembler form) | N, from 1 to 2048 |
 | `WAIT` | 1 + cycles until the pins match |
 | `OUT_S`, `IN_S` of `count` bits | `count x N + 2` |
@@ -45,7 +46,7 @@ Every instruction is one 16-bit word. The opcode is `[15:11]`. The common regist
 | `[4:2]` | `Rb`: second source register |
 | `[1:0]` | flags or condition |
 
-Unassigned opcodes (`00000`, `00010`, `11011`, `11110`, `11111`) execute as 1-cycle NOPs. The word `0x0000` is the canonical `NOP`.
+Unassigned opcodes (`00000`, `11011`, `11110`, `11111`) execute as 1-cycle NOPs. The word `0x0000` is the canonical `NOP`.
 
 ## Instructions
 
@@ -79,7 +80,10 @@ Serial transfers: LSB first unless `MSB` is given. While a transfer runs, the se
 | `LDI Rd, imm` | `10000` | `Rd = [7:0]`. A label gives its address |
 | `MOV Rd, Ra` | `10001` | `Rd = Ra` |
 | `XOR Rd, Ra, Rb` | `10010` | `Rd = Ra ^ Rb` |
-| `NOT Rd, Ra` | `10011` | `Rd = ~Ra` |
+| `NOT Rd, Ra` | `10011`, `[1:0]` = `00` | `Rd = ~Ra` |
+| `SHR Rd, Ra` | `10011`, `[1:0]` = `01` | `Rd = Ra >> 1` (0 into bit 7) |
+| `ROR Rd, Ra` | `10011`, `[1:0]` = `10` | Rotate right: bit 0 goes to bit 7 |
+| `SWAP Rd, Ra` | `10011`, `[1:0]` = `11` | Swap the nibbles: `{Ra[3:0], Ra[7:4]}` |
 | `ADD Rd, Ra, Rb` | `10100` | `Rd = Ra + Rb` (mod 256). `ADD Rx, Rx, Rx` shifts left |
 | `SUB Rd, Ra, Rb` | `10101` | `Rd = Ra - Rb` (mod 256) |
 | `AND Rd, Ra, Rb` | `10110` | `Rd = Ra & Rb` |
@@ -108,9 +112,10 @@ The return stack holds 4 entries; a fifth `CALL` drops the oldest. Stepping past
 
 | Assembly | Opcode | Encoding | Does |
 |---|---|---|---|
+| `LOAD Rd, Ra, L\|H` | `00010` | `Rd`, `Ra` = address reg, `[0]` = 1 for H | `Rd` = the low (L) or high (H) byte of word `[Ra]` of the data page. 3 cycles; the next instruction can use `Rd` |
 | `STORE Ra, Rh, Rl` | `01101` | `Rd` = address reg, `Ra` = high byte, `Rb` = low byte | Word `[Ra]` of the data page = `{Rh, Rl}`. 3 cycles; storing into the next word runs the new word |
 | `PAGE CODE, n` | `01011` | `[10]` = 0, `[0]` = n | The next **taken** jump (`JMP`, `CALL`, `JMPA`, `JMPB`) goes to page n. Not-taken jumps and plain stepping stay in the current page. `RET` returns to the caller's page and cancels a pending `PAGE CODE` |
-| `PAGE DATA, n` | `01011` | `[10]` = 1, `[0]` = n | `STORE` writes page n from now on |
+| `PAGE DATA, n` | `01011` | `[10]` = 1, `[0]` = n | `STORE` writes and `LOAD` reads page n from now on |
 
 After a restart each core's code page and data page are its own page. A `STORE` into a page the core's write mask (host config register `0x02`) does not allow is dropped, still takes 3 cycles, and sets the core's sticky fault flag. If both cores write the same word in the same cycle, the core chosen by config register `0x03` wins and both cores' collision flags are set.
 
@@ -133,7 +138,7 @@ python3 test/assembling/assembler.py prog.asm prog.hex
 
 - Case-insensitive; `;` or `#` starts a comment; commas are optional.
 - `label:` defines a label (it may share a line with an instruction). Labels are 8-bit addresses inside the file's page.
-- `.equ NAME, value` defines a constant; `.org addr` continues at `addr`, filling the gap with `NOP`.
+- `.equ NAME, value` defines a constant; `.org addr` continues at `addr`, filling the gap with `NOP`; `.word a, b, ...` puts raw 16-bit words (tables for `LOAD`; labels allowed).
 - Numbers: `12`, `0x0C`, `0b1100`. `LDI` also takes -128..-1.
 - `DELAY N` is the total cycle count; the assembler emits N - 1.
 - Errors give the line number and the reason (unknown register, field out of range, missing bit index, and so on).
@@ -144,5 +149,6 @@ Output is a `$readmemh` file, one 16-bit word per line, loaded through the pins 
 
 - Count cycles from one pin change to the next: every path between two `OUT_P`/`OUT_I` must add up to the bit period. Jumps are always 2 cycles, so both sides of a branch can be balanced with `DELAY`.
 - `JMPA`/`JMPB` take their target from a register, so load it with `LDI Rt, label` first (1 cycle).
-- There is no shift-right: test bits with a mask that doubles (`ADD Rm, Rm, Rm`) and stops at 0 after bit 7, or with `JMPA ..., BIT1 n`.
+- Shift left with `ADD Rx, Rx, Rx`, right with `SHR`. To walk the bits of a byte, test bit 7 (`JMPA ..., BIT1 7`) and shift left, or bit 0 and shift right.
+- Keep data in `.word` tables and read it with `LOAD` (two bytes per word: `SHR` the byte index for the word, bit 0 picks `L` or `H`). [`ws2812.asm`](../test/assembling/ws2812.asm) does this inside a 75-cycle bit.
 - [`usb_ls_tx.asm`](../test/assembling/usb_ls_tx.asm) shows all of this at 40 cycles per bit, with every path annotated.

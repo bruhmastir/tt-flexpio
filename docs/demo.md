@@ -31,8 +31,11 @@ MicroPython with the same pin protocol the cocotb tests use.
 | New USB packet | on the PC: `python3 usb_packet.py DATA1 01 02 03 > p.asm; python3 assembler.py p.asm p.hex`; on the board: `fp.usb_send("p.hex")` | as above. Only core 1 is reloaded; core 0 keeps running and sends the packet at once |
 | SPI flash ID | `fp.halt(); fp.load_hex("spi_4wire.hex"); fp.run()`, then `fp.view(1, 2)`, `fp.view(1, 3)` | `uio[0]` MOSI, `[1]` SCK, `[2]` MISO, `[3]` CS |
 | I2C | `fp.halt(); fp.load_hex("i2c_rw.hex"); fp.run()` | `uio[0]` SDA, `[1]` SCL, 4.7 kΩ pull-ups |
-| PS/2 keyboard | `fp.halt(); fp.load_hex("ps2_rx.hex"); fp.run()`; press keys; `fp.halt(); fp._start(0xF0); fp._set(fp.LOAD, 0); fp.read(8)` | `uio[0]` DATA, `[1]` CLK; keyboards are 5 V: use a level shifter |
-| SWD ID read | `fp.halt(); fp.load_hex("swd_read.hex"); fp.run()`, then `fp.view(1, 4)` (ACK, `0x20` = OK); halt and read words `0xF0`, `0xF1` as for PS/2 | `uio[0]` SWDIO, `[1]` SWCLK, GND, to any Arm Cortex-M target |
+| PS/2 keyboard | `fp.halt(); fp.load_hex("ps2_rx.hex"); fp.run()`; press keys; `fp.halt(); fp.read_mem(0xF0, 8)` | `uio[0]` DATA, `[1]` CLK; keyboards are 5 V: use a level shifter |
+| SWD ID read | `fp.halt(); fp.load_hex("swd_read.hex"); fp.run()`, then `fp.view(1, 4)` (ACK, `0x20` = OK); `fp.halt(); fp.read_mem(0xF0, 2)` | `uio[0]` SWDIO, `[1]` SWCLK, GND, to any Arm Cortex-M target |
+| WS2812 LEDs | `fp.halt(); fp.load_hex("ws2812.hex"); fp.run()`. Change the colours by editing the `.word` table | `uio[0]` to the strip's DIN, common GND, the strip's own 5 V supply |
+| 1-Wire ROM code | `fp.halt(); fp.load_hex("onewire_rom.hex"); fp.run()`; after 10 ms `fp.halt(); fp.read_mem(0xF0, 9)` (8 ROM bytes, then presence: 0 = found) | `uio[0]` to DQ, 4.7 kΩ from DQ to 3.3 V, GND |
+| NEC IR remote | `fp.halt(); fp.load_hex("nec_ir.hex"); fp.run()`; press a key; `fp.halt(); fp.read_mem(0xF0, 3)` = `{errors, command}`, address, frame count; `fp.run(resume=1)` to continue | IR receiver module (e.g. TSOP38238) output to `uio[0]`, powered from 3.3 V |
 
 The debug view works while programs run: `fp.view(0)` is the PC, `fp.view(1, n)` register `Rn`,
 `fp.view(2)` the pins, `fp.view(3, page)` the status byte (`core=1` for the second core).

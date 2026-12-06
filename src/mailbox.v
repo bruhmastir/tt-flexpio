@@ -33,6 +33,12 @@ module mailbox #(
 	output wire [NUM_CORES*8-1:0] mbox_out,    // bit k: my queue to core k is full
 	output wire [NUM_CORES*2-1:0] in_cnt,      // status page 1 (2 cores): messages from the other core
 	output wire [NUM_CORES*2-1:0] out_cnt      // status page 1 (2 cores): messages in my queue to it
+`ifdef FORMAL
+	,
+	output wire [NUM_CORES*NUM_CORES*2-1:0] f_cnt,    // formal only (formal/mailbox_fv.sv): every
+	output wire [NUM_CORES*NUM_CORES*8-1:0] f_head,   // box's count, oldest and newer message
+	output wire [NUM_CORES*NUM_CORES*8-1:0] f_tail
+`endif
 );
 
 	localparam NB = NUM_CORES * NUM_CORES;   // box index b = to * NUM_CORES + from (b with to == from unused)
@@ -40,6 +46,12 @@ module mailbox #(
 	// Flattened per-box state: count and oldest message (box b at [b*2 +: 2] and [b*8 +: 8])
 	wire [NB*2-1:0] cnt;
 	wire [NB*8-1:0] head;
+	wire [NB*8-1:0] tail;
+`ifdef FORMAL
+	assign f_cnt  = cnt;
+	assign f_head = head;
+	assign f_tail = tail;
+`endif
 
 	// Per-core decode of the named core
 	wire [NUM_CORES-1:0] sel_ok;
@@ -59,6 +71,7 @@ module mailbox #(
 				if (t == f) begin : gen_none
 					assign cnt[B*2 +: 2]  = 2'd0;
 					assign head[B*8 +: 8] = 8'd0;
+					assign tail[B*8 +: 8] = 8'd0;
 				end else begin : gen_box
 					reg  [1:0] c;
 					reg  [7:0] d0;    // oldest message
@@ -89,6 +102,7 @@ module mailbox #(
 					end
 					assign cnt[B*2 +: 2]  = c;
 					assign head[B*8 +: 8] = d0;
+					assign tail[B*8 +: 8] = d1;
 				end
 			end
 		end

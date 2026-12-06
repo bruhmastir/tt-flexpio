@@ -9,6 +9,7 @@
 
 // ---- Pin I/O (00XXX) ----
 localparam [4:0] OP_IN_P   = 5'b00001;
+localparam [4:0] OP_LOAD   = 5'b00010;   // LOAD Rd, Ra, L|H: Rd = byte [0] of word [Ra] of the data page; takes 3 cycles
 localparam [4:0] OP_IN_S   = 5'b00011;
 localparam [4:0] OP_OUT_S  = 5'b00100;
 localparam [4:0] OP_OUT_P  = 5'b00101;
@@ -33,7 +34,7 @@ localparam [4:0] OP_MOV    = 5'b10001;
 
 // ---- ALU (10XXX except 1000X); the ALU only sees opcode[2:0] ----
 localparam [4:0] OP_XOR    = 5'b10010;
-localparam [4:0] OP_NOT    = 5'b10011;
+localparam [4:0] OP_NOT    = 5'b10011;   // unary, [1:0]: 00 NOT, 01 SHR, 10 ROR, 11 SWAP (nibbles)
 localparam [4:0] OP_ADD    = 5'b10100;
 localparam [4:0] OP_SUB    = 5'b10101;
 localparam [4:0] OP_AND    = 5'b10110;
@@ -46,5 +47,5 @@ localparam [4:0] OP_JMP    = 5'b11010;
 localparam [4:0] OP_JMPA   = 5'b11100;
 localparam [4:0] OP_JMPB   = 5'b11101;
 
-// Unassigned: 00000 00010 11011 11110 11111
+// Unassigned: 00000 11011 11110 11111
 // They match no case below and therefore decode as NOPs.
