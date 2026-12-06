@@ -1883,6 +1883,37 @@ async def test_uart_full_duplex(dut):
     h.summary()
 
 
+@cocotb.test()
+async def test_uart_upper(dut):
+    """Full-duplex echo in upper case: uart_full_duplex_rx.asm on core 0, uart_upper_tx.asm on
+    core 1 (TX on pin 0). Bytes arrive back to back, some 2 % fast; every answer must come out."""
+    h = await start(dut)
+    h.set_uio_bit(1, 1)
+    await h.set_halt(1)
+    await h.load(assemble_file("uart_full_duplex_rx.asm"))
+    await h.load(assemble_file("uart_upper_tx.asm"), page=1)
+    await h.write_config(0x01, 0x01)          # pin 0 (TX) to core 1
+    await h.write_config(0x00, 0x03)
+    await h.run(V_STATUS, 1)
+    await h.clks(50)
+    ideal = 60e6 / 115200
+    text = b"Hi, az@[`{ OK!"
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record_pin(dut, 0, tx, stop))
+    for i, byte in enumerate(text):
+        await uart_send(h, 1, byte, ideal * (0.98 if i % 3 == 0 else 1.0))
+    await h.clks(int(25 * ideal))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    want = text.upper()
+    h.check("frames out on pin 0", len(frames), len(want))
+    for (t, start_bit, data, stop_bit), byte in zip(frames, want):
+        h.check(f"answer {chr(byte)!r}", data, byte)
+        h.check("  stop bit 1", int(stop_bit == "1"), 1)
+    h.summary()
+
+
 # --------------------------------------------------------------------------------------------------
 # Pages (step 11, 512 words). Core 0 alone. Page 0 and page 1 both hold code at 0x10 and 0x40
 # (decoys in the wrong page), so every check shows which page ran:
@@ -2788,6 +2819,117 @@ async def test_load_shift(dut):
 
 
 # --------------------------------------------------------------------------------------------------
+# LOAD Rd, Ra+: the byte goes to Rd and Ra steps to the next word; still 3 cycles; Rd = Ra keeps the
+# loaded byte. WAIT Rp, Rm, Rt: times out after Rt periods of RATE (Rt * N + 1 cycles, Rt = 0 after),
+# ends early on a match (Rt = periods left), and with Rt = 0 only tests the pins (1 after a match).
+# --------------------------------------------------------------------------------------------------
+ASM_LOAD_INC = """
+        LDI   R1, 0x10
+        LOAD  R2, R1+, L      ; 0x34, R1 = 0x11
+        LOAD  R3, R1+, H      ; 0x56, R1 = 0x12
+        LOAD  R4, R1, L       ; 0xBC, R1 stays 0x12
+        LDI   R6, 0x10
+        LOAD  R6, R6+, H      ; Rd = Ra: the loaded 0x12 wins over 0x11
+        OUT_I 1, 0x01
+        LOAD  R7, R1+, L      ; 0xBC, R1 = 0x13
+        OUT_I 0, 0x01         ; 4 cycles after the edge above
+park:   JMP   park
+        .org  0x10
+        .word 0x1234, 0x5678, 0x9ABC
+"""
+
+
+async def pin0_edges(h, n, limit=400):
+    edges, prev, cyc = [], h.pad_bit(0), 0
+    while len(edges) < n and cyc < limit:
+        await h.clks(1)
+        cyc += 1
+        now = h.pad_bit(0)
+        if now != prev:
+            edges.append(cyc)
+        prev = now
+    return edges
+
+
+@cocotb.test()
+async def test_load_increment(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_LOAD_INC))
+    h.set_uio(0)
+    await h.run()
+    edges = await pin0_edges(h, 2)
+    h.check("pin 0 edges seen", len(edges), 2)
+    if len(edges) == 2:
+        h.check("LOAD Ra+ takes 3 cycles (edge gap 4)", edges[1] - edges[0], 4)
+    for k, v in [(1, 0x13), (2, 0x34), (3, 0x56), (4, 0xBC), (6, 0x12), (7, 0xBC)]:
+        await h.set_view(V_REG, k)
+        h.check(f"R{k}", h.uo(), v)
+    h.summary()
+
+
+ASM_WAIT_TO = """
+        LDI   R6, 0
+        LDI   R7, 10
+        RATE  R6, R7          ; N = 10 clocks
+        LDI   R1, 0x02        ; pattern: pin 1 high
+        LDI   R2, 0x02        ; mask: pin 1
+        LDI   R3, 5
+        OUT_I 1, 0x01         ; edge 1
+        WAIT  R1, R2, R3      ; pin 1 stays low: times out, 5 * 10 + 1 cycles
+        OUT_I 0, 0x01         ; edge 2
+        MOV   R4, R3          ; 0: timed out
+        LDI   R3, 200
+        OUT_I 1, 0x01         ; edge 3
+        WAIT  R1, R2, R3      ; the host raises pin 1: ends early
+        OUT_I 0, 0x01         ; edge 4
+        MOV   R5, R3          ; periods left
+        LDI   R3, 0
+        WAIT  R1, R2, R3      ; Rt = 0 and a match: 1 cycle, R3 = 1
+        MOV   R6, R3
+        LDI   R1, 0
+        LDI   R3, 0
+        WAIT  R1, R2, R3      ; Rt = 0, no match: 1 cycle, R3 = 0
+        MOV   R7, R3
+        WAIT  R1, R2          ; plain WAIT: pin 1 low again
+        OUT_I 1, 0x01         ; edge 5
+park:   JMP   park
+"""
+
+
+@cocotb.test()
+async def test_wait_timeout(dut):
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble(ASM_WAIT_TO))
+    h.set_uio(0)
+    await h.run()
+    edges = await pin0_edges(h, 3)
+    h.check("edges 1-3 seen", len(edges), 3)
+    if len(edges) >= 2:
+        h.check("timed-out WAIT: 5 * 10 + 1 cycles (edge gap 52)", edges[1] - edges[0], 52)
+    await h.clks(30)
+    h.set_uio(0x02)                       # pin 1 high: the second WAIT matches
+    more = await pin0_edges(h, 1)
+    h.check("edge 4 seen", len(more), 1)
+    await h.clks(20)
+    h.set_uio(0x00)                       # pin 1 low: the plain WAIT ends
+    last = await pin0_edges(h, 1)
+    h.check("edge 5 (plain WAIT still works)", len(last), 1)
+    await h.set_view(V_REG, 4)
+    h.check("R4: 0 after a timeout", h.uo(), 0)
+    await h.set_view(V_REG, 5)
+    left = h.uo()
+    dut._log.info(f"periods left after the early match: {left}")
+    h.check("R5: periods left after a match (about 200 - 3)", int(194 <= left <= 199), 1)
+    await h.set_view(V_REG, 6)
+    h.check("R6: Rt = 0 with a match gives 1", h.uo(), 1)
+    await h.set_view(V_REG, 7)
+    h.check("R7: Rt = 0 without a match gives 0", h.uo(), 0)
+    h.summary()
+
+
+# --------------------------------------------------------------------------------------------------
 # HALT in any cycle of a LOAD: the halted core neither loses nor repeats the load. The loader is
 # pointed elsewhere while halted, so the memory output then shows other data.
 # --------------------------------------------------------------------------------------------------
@@ -2799,6 +2941,7 @@ ASM_LOAD_HALT = """
         ADD   R4, R2, R3
         LOAD  R5, R1, L     ; overwrite R5
         ADD   R6, R5, R5
+        LOAD  R7, R1+, H    ; R1 = table + 1, exactly once
         OUT_I 1, 0x01
 park:   JMP   park
 table:  .word 0x2117
@@ -2809,7 +2952,8 @@ table:  .word 0x2117
 async def test_load_halt(dut):
     h = await start(dut)
     prog = assemble(ASM_LOAD_HALT)
-    for k in range(0, 24):
+    table = len(prog) - 1
+    for k in range(0, 28):
         await h.set_halt(1)
         await h.load(prog)
         h.set_uio(0)
@@ -2823,7 +2967,7 @@ async def test_load_halt(dut):
         await h.clks(20)
         await h.run(resume=1)
         await h.clks(60)
-        for r, v in [(2, 0x21), (3, 0x17), (4, 0x38), (5, 0x17), (6, 0x2E)]:
+        for r, v in [(1, table + 1), (2, 0x21), (3, 0x17), (4, 0x38), (5, 0x17), (6, 0x2E), (7, 0x21)]:
             await h.set_view(V_REG, r)
             h.check(f"halt after {k} clocks: R{r}", h.uo(), v)
         if h.errors:
@@ -2953,6 +3097,16 @@ async def test_host_script(dut):
         await bridge(lambda: fp.usb_send("pkt.hex"))()
         usb_check(h, await usb_capture(h, 12000), 0x4B, [0x12, 0x34],
                   usb_stuff_count(0x4B, [0x12, 0x34]), "script usb_send")
+        h.check("script: SELFTEST words = selftest.asm", int(flexpio_host.SELFTEST == assemble_file("selftest.asm")), 1)
+        bad = await bridge(lambda: fp.check_all(["uart_full_duplex_rx", "usb_ls_tx", "missing"]))()
+        h.check("script check_all: only the missing file fails", int([n for n, _ in bad] == ["missing"]), 1)
+        h.set_uio(0)
+        await bridge(lambda: fp.halt())()
+        bad = await bridge(lambda: fp.check_all(files=False))()
+        h.check("script check_all: self-test on both cores", len(bad), 0)
+        got = await bridge(lambda: fp.results(1, addr=11))()      # selftest's table word 0xC33C
+        h.check("script results(): one-core halt, read, resume", got[0], 0x3C)
+        h.check("script results(): core 0 runs again (R7)", await bridge(lambda: fp.view(1, reg=7))(), 0xC3)
     finally:
         os.chdir(cwd)
     h.summary()
@@ -3119,6 +3273,142 @@ async def test_onewire(dut):
     h.check("presence flag (0 = present)", got[8], 0)
     for i in range(8):
         h.check(f"ROM byte {i}", got[i], rom[i], 16)
+    h.summary()
+
+
+@cocotb.test()
+async def test_onewire_no_device(dut):
+    """Nothing on the bus: the pull-up keeps it high. The program must store presence = 1 and stop:
+    no slot after the reset pulse."""
+    h = await start(dut)
+    await h.set_halt(1)
+    await h.load(assemble_for_mhz("onewire_rom.asm", "US_PAD"))
+    lows = []
+
+    async def watch():
+        while True:
+            await First(Edge(dut.uio_oe), Edge(dut.uio_out))
+            m = h.pad_bit(0)
+            h.set_uio_bit(0, 0 if m == "0" else 1)
+            if m == "0":
+                lows.append(get_sim_time("ns"))
+    h.set_uio_bit(0, 1)
+    w = cocotb.start_soon(watch())
+    await h.run()
+    await h.clks(SIM_MHZ * 3000)                 # reset + presence window + 2 ms
+    w.cancel()
+    await h.set_halt(1)
+    h.check("only the reset pulse pulled the bus low", len(lows), 1)
+    got = await h.read_mem(0xF8, 1)
+    h.check("presence flag (1 = no device)", got[0], 1)
+    h.summary()
+
+
+async def ds18b20_device(h, scratch, log, busy_slots=5):
+    """DS18B20 on pin 0: presence after every reset, ROM command (only Skip ROM 0xCC), then a
+    function: Convert T (0x44: the next busy_slots read slots answer 0, then 1) or Read
+    Scratchpad (0xBE: the 9 bytes, LSB first). Logs every command byte."""
+    dut = h.dut
+    pull = [False]
+    log.update(high_driven=0, cmds=[], resets=0, bad_slots=0)
+
+    def line_update():
+        m = h.pad_bit(0)
+        log["high_driven"] += m == "1"
+        h.set_uio_bit(0, 0 if (m == "0" or pull[0]) else 1)
+
+    async def change():
+        await First(Edge(dut.uio_oe), Edge(dut.uio_out))
+        line_update()
+
+    async def low_time():
+        while h.pad_bit(0) != "0":
+            await change()
+        t0 = get_sim_time("ns")
+        while h.pad_bit(0) == "0":
+            await change()
+        return (get_sim_time("ns") - t0) / US_NS
+
+    async def send_bit(b):
+        while h.pad_bit(0) != "0":
+            await change()
+        if not b:
+            pull[0] = True
+            line_update()
+            await Timer(30 * US_NS, unit="ns")
+            pull[0] = False
+            line_update()
+        t = await low_time() if h.pad_bit(0) == "0" else 0
+        if t > 15:
+            log["bad_slots"] += 1
+
+    line_update()
+    while True:
+        t = await low_time()
+        if t < 480:
+            log["bad_slots"] += 1                 # a slot where a reset was due
+            continue
+        log["resets"] += 1
+        await Timer(30 * US_NS, unit="ns")
+        pull[0] = True
+        line_update()
+        await Timer(120 * US_NS, unit="ns")
+        pull[0] = False
+        line_update()
+        for _ in range(2):                        # ROM command, function command
+            cmd = 0
+            for k in range(8):
+                low = await low_time()
+                if not (1 <= low <= 15 or 60 <= low <= 120):
+                    log["bad_slots"] += 1
+                cmd |= (low < 15) << k
+            log["cmds"].append(cmd)
+            if cmd != 0xCC:
+                break
+        if cmd == 0x44:
+            for i in range(busy_slots + 1):
+                await send_bit(i == busy_slots)
+            log["converted"] = log.get("converted", 0) + 1
+        elif cmd == 0xBE:
+            for i in range(72):
+                await send_bit((scratch[i // 8] >> (i % 8)) & 1)
+            log["reads"] = log.get("reads", 0) + 1
+
+
+@cocotb.test()
+async def test_ds18b20(dut):
+    """ds18b20_temp.asm against the DS18B20 model at -10.125 C (0xFF5E): commands in order, the
+    conversion polled to the end, the 9 scratchpad bytes stored, and the host decoding them."""
+    h = await start(dut)
+    scratch = [0x5E, 0xFF, 0x4B, 0x46, 0x7F, 0xFF, 0x02, 0x10]
+    scratch.append(crc8_maxim(scratch))
+    await h.set_halt(1)
+    await h.load(assemble_for_mhz("ds18b20_temp.asm", "US_PAD"))
+    log = {}
+    dev = cocotb.start_soon(ds18b20_device(h, scratch, log))
+    await h.run()
+    for _ in range(200):
+        await h.clks(SIM_MHZ * 100)
+        if log.get("reads"):
+            break
+    await h.clks(SIM_MHZ * 200)
+    dev.cancel()
+    await h.set_halt(1)
+    h.check("chip never drove the bus high", log["high_driven"], 0)
+    h.check("all slots well formed", log["bad_slots"], 0)
+    h.check("commands CC 44 CC BE", int(log["cmds"][:4] == [0xCC, 0x44, 0xCC, 0xBE]), 1)
+    h.check("one conversion", log.get("converted", 0), 1)
+    h.check("one scratchpad read", log.get("reads", 0), 1)
+    got = await h.read_mem(0xF0, 10)
+    h.check("presence flag (0 = present)", got[9], 0)
+    for i in range(9):
+        h.check(f"scratchpad byte {i}", got[i], scratch[i], 16)
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "host"))
+    import flexpio_host
+    h.check("host decodes -10.125 C (x16)", int(flexpio_host.ds18b20_celsius(got[:9]) * 16) & 0xFFFF, 0xFF5E, 16)
+    bad = list(got[:9])
+    bad[0] ^= 1
+    h.check("host rejects a bad CRC", int(flexpio_host.ds18b20_celsius(bad) is None), 1)
     h.summary()
 
 

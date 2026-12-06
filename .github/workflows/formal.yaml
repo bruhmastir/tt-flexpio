@@ -1,0 +1,32 @@
+name: formal
+# SymbiYosys checks in formal/ (see formal/run.sh). They take a few minutes, so they run only
+# when the design or the checks change.
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'formal/**'
+      - '.github/workflows/formal.yaml'
+  workflow_dispatch:
+
+jobs:
+  formal:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Install OSS CAD Suite (yosys, sby, z3)
+        uses: YosysHQ/setup-oss-cad-suite@v3
+
+      - name: Run formal checks
+        run: sh formal/run.sh
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: formal-logs
+          path: |
+            formal/*/logfile.txt
+            formal/*/engine_*/trace*.vcd

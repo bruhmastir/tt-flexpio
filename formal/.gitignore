@@ -6,3 +6,7 @@ imem_sram/
 imem_flops/
 imem/
 mailbox/
+core/
+core_core0/
+core_core1/
+core_cover/

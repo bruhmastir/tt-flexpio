@@ -17,6 +17,8 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     OUT_P Rval, Rmask [, mode]  mode: HOLD (default) | ZERO | Z  (unselected pins)
     OUT_I val, mask [, mode]    val 0/1, mask 8-bit immediate
     WAIT  Rpattern, Rmask       stall until (pins & mask) == (pattern & mask)
+    WAIT  Rpattern, Rmask, Rt   ... or until Rt periods of the RATE clock pass; Rt = periods left
+                                (0 = timed out). Rt = 0 at the start: test the pins once
     DELAY N                     N cycles in total (1..2048); DELAY 1 = one-cycle NOP, DELAY 0 = nothing
     RATE  Rhi, Rlo              serial bit period N = {Rhi, Rlo} clocks (0 = 65536)
     PINOWN Rmask, Rowner        pins in Rmask get owner Rowner (core number; 2 cores: bit 0)
@@ -30,6 +32,7 @@ Syntax (case-insensitive, ';' or '#' starts a comment, commas optional):
     ADD/SUB/AND/OR/XOR Rd, Ra, Rb
     NOT   Rd, Ra                SHR / ROR / SWAP Rd, Ra: shift right, rotate right, swap nibbles
     LOAD  Rd, Ra, L | H         Rd = low / high byte of word [Ra] of the data page (3 cycles)
+    LOAD  Rd, Ra+, L | H        ... and Ra = Ra + 1 (Rd wins if Rd = Ra)
     JMP   label|addr            CALL label|addr     RET
     JMPA  Rtarget, Ra, EQZ | NEZ | BIT1 n | BIT0 n  (target address is in Rtarget)
     JMPB  Rtarget, Ra, Rb, EQ | NE | LT | GE        (unsigned compare)
@@ -219,8 +222,11 @@ def assemble(text):
             mask = num(args[1], 0, 255, "mask")
             words.append((OPCODES[op] << 11) | (mode(2) << 9) | (val << 8) | mask)
         elif op == "WAIT":
-            need(2)
-            words.append(_fields(op, 0, reg(args[0]), reg(args[1])))
+            need(2, 3)
+            if len(args) == 3:
+                words.append(_fields(op, reg(args[2]), reg(args[0]), reg(args[1]), low=0b10))
+            else:
+                words.append(_fields(op, 0, reg(args[0]), reg(args[1])))
         elif op == "DELAY":
             need(1)
             n = num(args[0], 0, 2048, "delay")
@@ -267,7 +273,9 @@ def assemble(text):
             half = args[2].upper()
             if half not in ("L", "H"):
                 err(f"unknown byte '{args[2]}' (use L, H)")
-            words.append(_fields(op, reg(args[0]), reg(args[1]), low=1 if half == "H" else 0))
+            ra, inc = args[1], args[1].endswith("+")
+            words.append(_fields(op, reg(args[0]), reg(ra[:-1] if inc else ra),
+                                 low=(1 if half == "H" else 0) | (0b10 if inc else 0)))
         elif op in ("ADD", "SUB", "AND", "OR", "XOR"):
             need(3)
             words.append(_fields(op, reg(args[0]), reg(args[1]), reg(args[2])))
