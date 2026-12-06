@@ -16,6 +16,8 @@ module program_counter #(
 	input wire restart,     			// Restart the PC
 	input wire resume,					// Resume the PC from where it left off
 	input wire is_store,				// STORE: takes 3 cycles (execute, write, refetch pc_e + 1); see store_wait
+	input wire is_load,					// LOAD: takes 3 cycles (execute = data read, refetch pc_e + 1, load); see load_wait
+	input wire [ADDR_W:0] load_addr,	// LOAD: {data page, address} read in its execute cycle
 	output reg valid_e,					// Whether the instruction register holds a real instruction (not a bubble)
 	input wire page_set,				// PAGE CODE, n in execute: the next taken jump goes to page n
 	input wire page_val,
@@ -65,8 +67,12 @@ module program_counter #(
 	// STORE that overwrites pc_e + 1 runs the new instruction. STORE always takes 3 cycles.
 	reg store_wait;
 
+	// LOAD: reads its data word as it executes, then (load_wait) reads pc_e + 1 while pio_core
+	// takes the data; the instruction register loads a cycle later. Always 3 cycles.
+	reg load_wait;
+
 	wire jump_instr = jmp_en || call_en || ret_en || jmp_a || jmp_b; // Any jump class instruction
-	wire redirect   = valid_e && (jump_instr || is_store);
+	wire redirect   = valid_e && (jump_instr || is_store || is_load);
 
 	// Where a jump class instruction or a STORE continues
 	wire [ADDR_W-1:0] pc_e_next  = pc_e + 1'b1;
@@ -83,14 +89,16 @@ module program_counter #(
 
 	assign fetch_addr = restart  ? {START_ADDR[ADDR_W-1:0]}
 	                  : resume   ? resume_addr
+	                  : (redirect && is_load) ? load_addr[ADDR_W-1:0]
 	                  : redirect ? redir_addr
 	                  :            seq_addr;
 	assign fetch_page = restart  ? START_PAGE[0]
 	                  : resume   ? fpg
+	                  : (redirect && is_load) ? load_addr[ADDR_W]
 	                  : redirect ? redir_page
 	                  :            fpg;
 
-	wire advance = !restart && !resume && !waiting && !redirect && !store_wait;
+	wire advance = !restart && !resume && !waiting && !redirect && !store_wait && !load_wait;
 	assign fetch_en = restart || resume || (!waiting && !store_wait);
 	assign ir_load  = advance;
 
@@ -108,6 +116,7 @@ module program_counter #(
 			page_e  <= START_PAGE[0];
 			valid_e <= 1'b0;
 			store_wait <= 1'b0;
+			load_wait <= 1'b0;
 			stack_depth <= 3'd0;
 			clk_counter <= 9'd0; // On reset, start counting at 0 TODO: Remove
 		end else begin
@@ -120,6 +129,7 @@ module program_counter #(
 				page_e  <= START_PAGE[0];
 				valid_e <= 1'b0;
 				store_wait <= 1'b0;
+				load_wait <= 1'b0;
 				// Restart = run the program from the top. Clear the return stack and the stall unit
 				// so nothing from the old run leaks in (e.g. a stray RET). Registers and pin states
 				// are kept on purpose (pins don't glitch, registers can carry data across a restart).
@@ -133,14 +143,16 @@ module program_counter #(
 				dv      <= 1'b1;
 				valid_e <= 1'b0;
 				store_wait <= 1'b0;       // a STORE's write has landed by now
+				load_wait  <= 1'b0;       // a LOAD's data was taken (pio_core); fa = pc_e + 1
 			end else if (!waiting) begin
 				if (page_set) npg <= page_val;   // PAGE CODE (1 cycle, never a jump or STORE)
 				if (redirect) begin // If executing instruction was a jump or a store
 					fa      <= redir_addr;
 					fpg     <= redir_page;
-					dv      <= 1'b1;
+					dv      <= !is_load;   // LOAD: fa = pc_e + 1 is read in the next cycle
 					valid_e <= 1'b0;
 					store_wait <= is_store;
+					load_wait  <= is_load;
 					if (call_en) begin                 // CALL: push return address
 						ret3 <= ret2;
 						ret2 <= ret1;
@@ -155,6 +167,9 @@ module program_counter #(
 						ret3 <= {(ADDR_W+1){1'b0}};
 						stack_depth <= (stack_depth > 0) ? stack_depth - 1'b1 : stack_depth; // Don't underflow stack depth counter
 					end
+				end else if (load_wait) begin
+					load_wait <= 1'b0;    // reading fa (pc_e + 1); the data goes to pio_core
+					dv        <= 1'b1;
 				end else if (store_wait) begin
 					store_wait <= 1'b0;   // write cycle: the port is busy, the output holds
 				end else begin

@@ -112,6 +112,8 @@ module pio_core #(
 	wire        is_page;         // PAGE
 	wire        page_data;       // PAGE: 1 = data page
 	wire        page_val;        // PAGE: value
+	wire        is_load;         // LOAD Rd, Ra, L|H
+	wire        load_hi;         // LOAD: high byte
 
 	// =========================================================================
 	// Internal Datapath & Status Wires
@@ -189,6 +191,33 @@ module pio_core #(
 	end
 	assign imem_wdata = {rd_data1, rd_data2}; // Verify data registers for STORE
 
+	// LOAD Rd, Ra, L|H (3 cycles, like STORE). Cycle 1 (execute): the memory reads {dpage, Ra}
+	// instead of the next instruction (program_counter.v). Cycle 2: the word is on the memory
+	// output; the chosen byte goes into ld_q (a flop, so the slow SRAM output only reaches it)
+	// while the memory reads pc_e + 1. Cycle 3: ld_q is written to Rd (no instruction executes
+	// in this bubble, so the write port is free) and the instruction register loads pc_e + 1.
+	// The two steps run even if HALT rises meanwhile: the word was read before the halt.
+	reg       ld_s2, ld_s3, ld_hi_q;
+	reg [2:0] ld_rd;
+	reg [7:0] ld_q;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin
+			ld_s2 <= 1'b0;
+			ld_s3 <= 1'b0;
+		end else begin
+			ld_s2 <= is_load && !pc_restart;
+			ld_s3 <= ld_s2 && !pc_restart;
+		end
+	end
+	always @(posedge clk) begin
+		if (is_load) begin
+			ld_rd   <= wr_addr;
+			ld_hi_q <= load_hi;
+		end
+		if (ld_s2) ld_q <= ld_hi_q ? instr[15:8] : instr[7:0];
+	end
+	wire [ADDR_W:0] load_addr = {dpage, rd_data1[ADDR_W-1:0]};   // LOAD: Ra in [7:5]
+
 	// Pin & Ownership Request Outputs
 	assign pin_update = is_out && !is_out_s && !halt;
 	assign pin_mask   = is_out_i ? immediate    : rd_data2;
@@ -229,12 +258,13 @@ module pio_core #(
 	wire is_recv_d;
 	wire is_mbox_d;
 	wire is_page_d;
-	reg  [26:0] ctl_q;
+	wire is_load_d;
+	reg  [27:0] ctl_q;
 	always @(posedge clk) begin
-		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d, is_send_d, is_recv_d, is_mbox_d, is_page_d};
+		if (ir_load) ctl_q <= {wr_en_d, wr_data_src_sel_d, alu_op_d, jmp_en_d, call_en_d, con_jmp_en_d, ret_en_d, target_src_d, jmp_a_d, jmp_b_d, store_en_d, set_owner_d, is_wait_d, is_delay_d, is_rate_d, is_out_d, is_out_i_d, is_out_s_d, is_in_d, is_in_s_d, is_send_d, is_recv_d, is_mbox_d, is_page_d, is_load_d};
 	end
 	// Bubble: every flag reads 0, as the decoder gives for a NOP
-	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s, is_send, is_recv, is_mbox, is_page} = exec_valid ? ctl_q : 27'd0;
+	assign {wr_en, wr_data_src_sel, alu_op, jmp_en, call_en, con_jmp_en, ret_en, target_src, jmp_a, jmp_b, store_we, set_owner, is_wait, is_delay, is_rate, is_out, is_out_i, is_out_s, is_in, is_in_s, is_send, is_recv, is_mbox, is_page, is_load} = exec_valid ? ctl_q : 28'd0;
 
 	instruction_decoder u_dec_s2 (
 		.instr           (instr),
@@ -264,6 +294,8 @@ module pio_core #(
 		.mbox_core       (),
 		.mbox_out        (),
 		.is_page         (is_page_d),
+		.is_load         (is_load_d),
+		.load_hi         (),
 		.page_data       (),
 		.page_val        (),
 		.wr_addr         (),
@@ -324,12 +356,15 @@ module pio_core #(
 		.mbox_core       (mbox_core),
 		.mbox_out        (mbox_out),
 		.is_page         (),
+		.is_load         (),
+		.load_hi         (load_hi),
 		.page_data       (page_data),
 		.page_val        (page_val)
 	);
 
 	alu u_alu (
 		.alu_op (alu_op),
+		.sub    (instr_q[1:0]),
 		.a      (rd_data1),
 		.b      (rd_data2),
 		.result (alu_result)
@@ -338,9 +373,9 @@ module pio_core #(
 	register_file u_reg_file (
 		.clk         (clk),
 		.rst_n       (rst_n),
-		.wr_en       (wr_en_exec),
-		.wr_addr     (wr_addr),
-		.wr_data     (wr_data),
+		.wr_en       (wr_en_exec || ld_s3),
+		.wr_addr     (ld_s3 ? ld_rd : wr_addr),
+		.wr_data     (ld_s3 ? ld_q  : wr_data),
 		.rd_addr1    (rd_addr1),
 		.rd_addr2    (rd_addr2),
 		.rd_addr3    (rd_addr3),
@@ -389,7 +424,9 @@ module pio_core #(
 		.restart     (pc_restart),
 		.resume      (pc_resume),
 		.valid_e     (valid_e),
-		.is_store    (store_we)
+		.is_store    (store_we),
+		.is_load     (is_load),
+		.load_addr   (load_addr)
 	);
 
 	stall_unit u_stall (

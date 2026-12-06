@@ -116,6 +116,12 @@ class FlexPIO:
             out.append(w)
         return out
 
+    def read_mem(self, addr, n, page=0):
+        """Halted: n words of memory from addr of `page` (results programs STOREd, for example)."""
+        self._start(addr, page=page)
+        self._set(self.LOAD, 0)
+        return self.read(n)
+
     def load_hex(self, path, page=0):
         with open(path) as f:
             self.load([int(l.split()[0], 16) for l in f if l.strip() and not l.startswith("//")], page=page)

@@ -29,6 +29,8 @@ module instruction_decoder (
 	output wire        jmp_b,             // JMPB: two-register compare
 	output wire [1:0]  jump_cond,         // Condition bits [1:0]
 	output wire [2:0]  bit_index,         // JMPA bit-test index ([4:2])
+	output wire        is_load,           // LOAD Rd, Ra, L|H
+	output wire        load_hi,           // LOAD: [0] 1 = high byte
 	output wire        store_en,		  // Write the value of 2 registers to Imem
 	output wire		   set_owner,		  // PINOWN instruction
 	output wire        is_send,           // SEND n, Rs: data is rd_data1 ([7:5])
@@ -71,7 +73,7 @@ module instruction_decoder (
 	reg op_ldi, op_mov;
 	reg op_xor, op_not, op_add, op_sub, op_and, op_or;
 	reg op_call, op_ret, op_jmp, op_jmpa, op_jmpb;
-	reg op_send, op_recv, op_mbox, op_page;
+	reg op_send, op_recv, op_mbox, op_page, op_load;
 
 	always @(*) begin
 		{op_in_p, op_in_s, op_out_s, op_out_p, op_out_i,
@@ -80,7 +82,7 @@ module instruction_decoder (
 		 op_ldi, op_mov,
 		 op_xor, op_not, op_add, op_sub, op_and, op_or,
 		 op_call, op_ret, op_jmp, op_jmpa, op_jmpb,
-		 op_send, op_recv, op_mbox, op_page} = 27'd0;
+		 op_send, op_recv, op_mbox, op_page, op_load} = 28'd0;
 
 		case (opcode)
 			OP_IN_P:  op_in_p  = 1'b1;
@@ -110,6 +112,7 @@ module instruction_decoder (
 			OP_RECV:  op_recv  = 1'b1;
 			OP_MBOX:  op_mbox  = 1'b1;
 			OP_PAGE:  op_page  = 1'b1;
+			OP_LOAD:  op_load  = 1'b1;
 			default:  ;        // Unassigned opcode: no flags, no side effects
 		endcase
 	end
@@ -191,6 +194,8 @@ module instruction_decoder (
 	assign jmp_b         = op_jmpb;             // Opcode for JMPB
 	assign target_addr   = instr[7:0];          // JMP / CALL address (ignored unless jmp_en/call_en)
 	assign target_src    = op_jmpa | op_jmpb;   // JMPA/JMPB take their target from rd_data3
+	assign is_load       = op_load;             // LOAD (writes Rd 2 cycles later, in pio_core)
+	assign load_hi       = instr[0];
 	assign store_en		 = op_store;			// STORE instruction
 	assign set_owner	 = op_pinown;			// PINOWN instruction
 

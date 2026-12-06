@@ -6,12 +6,12 @@ This file is used to generate the project datasheet.
 
 FlexPIO is a small programmable I/O processor with two cores. Instead of hard-wiring one protocol, each core runs a short program
 (the cores share 512 16-bit words, 256 each by default) that drives and samples the 8 GPIO pins (`uio[7:0]`) with cycle-exact timing.
-The same chip can speak UART, SPI, I2C, PS/2, SWD, low-speed USB (transmit) or a custom protocol, chosen after fabrication by loading a different program.
+The same chip can speak UART, SPI, I2C, PS/2, SWD, 1-Wire, WS2812 LEDs, NEC infrared, low-speed USB (transmit) or a custom protocol, chosen after fabrication by loading a different program.
 The cores run side by side (for example a UART receiver and a transmitter at once) and pass bytes to each other through mailboxes.
 
 **Each core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
-(`ADD SUB AND OR XOR NOT`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
-`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. All inputs pass through two-flop synchronisers.
+(`ADD SUB AND OR XOR NOT`, shift and rotate right `SHR ROR`, nibble swap `SWAP`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
+`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. The `LOAD Rd, Ra, L|H` instruction reads one byte of a memory word into a register (3 clocks), so colour tables, packet payloads and lookup tables can live in memory as data. All inputs pass through two-flop synchronisers.
 
 **Pins.**
 - `OUT_P` / `OUT_I` set the selected pins to a register value or an immediate bit. A mode field decides what the other pins do: hold, drive 0, or release (high-Z). Release gives open-drain lines for I2C.
@@ -92,6 +92,9 @@ All of these are in `test/assembling/`, and each has a cocotb test that runs it:
 | `spi_modes.asm` | SPI master in firmware, modes 0-3, full duplex | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
 | `ps2_rx.asm` | PS/2 host receive (keyboard), parity and framing checks, results stored in memory from `0xF0` | 0 DATA, 1 CLK |
 | `swd_read.asm` | SWD host: reads an Arm target's debug port ID | 0 SWDIO, 1 SWCLK |
+| `ws2812.asm` | WS2812 / NeoPixel LEDs, 800 kHz, colours from a table read with `LOAD` | 0 DIN |
+| `onewire_rom.asm` | 1-Wire master: reset, presence, Read ROM; ROM code stored in memory from `0xF0` | 0 DQ (open-drain) |
+| `nec_ir.asm` | NEC infrared remote decoder with address and command checks; result in memory at `0xF0` | 0 IR receiver output |
 
 Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.hex`, then load the hex words as above.
 `docs/demo.md` and `test/host/flexpio_host.py` show how to run every example from the demo board's RP2350 in MicroPython.
@@ -117,3 +120,4 @@ For the examples:
 - **SPI:** any SPI mode-0 device, such as an SPI flash or a sensor. A 3-wire device needs pins 0 and 2 tied to its SIO line.
 - **I2C:** any I2C device, plus pull-up resistors on SDA and SCL (for example 4.7 kΩ to 3.3 V).
 - **PS/2:** a keyboard and a 5 V to 3.3 V level shifter. **SWD:** any Arm Cortex-M board. **USB:** a logic or USB analyser on D+/D-.
+- **WS2812:** an LED strip (5 V strips usually accept a 3.3 V data line at short distance). **1-Wire:** a DS18B20 or similar, with a 4.7 kΩ pull-up to 3.3 V. **NEC IR:** a 38 kHz IR receiver module (such as a TSOP38238) and any NEC remote.
