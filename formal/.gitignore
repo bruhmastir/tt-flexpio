@@ -4,3 +4,5 @@
 *_cover_sram/
 imem_sram/
 imem_flops/
+imem/
+mailbox/
