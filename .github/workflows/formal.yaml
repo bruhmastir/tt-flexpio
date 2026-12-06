@@ -18,6 +18,8 @@ jobs:
 
       - name: Install OSS CAD Suite (yosys, sby, z3)
         uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}   # unauthenticated release lookups hit the rate limit
 
       - name: Run formal checks
         run: sh formal/run.sh
