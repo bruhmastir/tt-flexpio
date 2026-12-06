@@ -59,6 +59,15 @@ module pio_core #(
 	output wire              recv_stall,      // status: stalled on RECV
 	output wire              busy,
 	output wire [2:0]        stack_depth
+`ifdef FORMAL
+	,
+	output wire [15:0]       f_instr,     // formal only (formal/core_fv.sv): instruction register,
+	output wire              f_exec,      // a real instruction in execute, it is waiting,
+	output wire              f_waiting,   // JMPA/JMPB taken, jump target, instruction register loads
+	output wire              f_take,
+	output wire [ADDR_W-1:0] f_jmp_addr,
+	output wire              f_ir_load
+`endif
 );
 
 	// =========================================================================
@@ -114,6 +123,9 @@ module pio_core #(
 	wire        page_val;        // PAGE: value
 	wire        is_load;         // LOAD Rd, Ra, L|H
 	wire        load_hi;         // LOAD: high byte
+	wire        wait_to;         // WAIT: with timeout (Rt periods of RATE)
+	wire [7:0]  wait_left;       // WAIT with timeout: periods left (0 = timed out)
+	wire [15:0] rate_m1;         // serial bit period N - 1 (the timeout's period)
 
 	// =========================================================================
 	// Internal Datapath & Status Wires
@@ -149,7 +161,10 @@ module pio_core #(
 	wire [15:0] rate_val   = {rd_data1, rd_data2};
 	wire [7:0]  tx_data    = rd_data3;
 	wire [7:0]  mbox_map   = mbox_out ? mbox_out_map : mbox_in_map;
-	wire [7:0]  in_data    = is_recv ? mbox_recv_data
+	// "I/O unit" write source; LOAD Ra+ writes Ra + 1 to Ra as it executes (decoder: wr_addr)
+	wire [7:0]  in_data    = is_load ? rd_data1 + 8'd1
+	                       : is_wait ? wait_left
+	                       : is_recv ? mbox_recv_data
 	                       : is_mbox ? mbox_map
 	                       : is_in_s ? rx_data : (uio_pins & rd_data1);
 
@@ -167,8 +182,8 @@ module pio_core #(
 	// Mailbox stalls come from the mailbox's registered counts (no path from the other core)
 	wire              mbox_stall = mbox_send_stall || mbox_recv_stall;
 	wire              waiting    = stall || serial_stall || mbox_stall || halt;
-	// A stalled RECV must not write yet; a RECV naming an invalid core never writes
-	wire              wr_en_exec = wr_en && !halt && !serial_stall && !mbox_stall && !(is_recv && !mbox_recv_wr);
+	// A stalled RECV or WAIT must not write yet; a RECV naming an invalid core never writes
+	wire              wr_en_exec = wr_en && !halt && !stall && !serial_stall && !mbox_stall && !(is_recv && !mbox_recv_wr);
 
 	// Mailbox requests (flags are already 0 in a bubble or while halted)
 	assign mbox_send_req  = is_send;
@@ -211,7 +226,7 @@ module pio_core #(
 	end
 	always @(posedge clk) begin
 		if (is_load) begin
-			ld_rd   <= wr_addr;
+			ld_rd   <= instr_q[10:8];   // Rd (wr_addr is Ra here: LOAD Ra+ increments it now)
 			ld_hi_q <= load_hi;
 		end
 		if (ld_s2) ld_q <= ld_hi_q ? instr[15:8] : instr[7:0];
@@ -296,6 +311,7 @@ module pio_core #(
 		.is_page         (is_page_d),
 		.is_load         (is_load_d),
 		.load_hi         (),
+		.wait_to         (),
 		.page_data       (),
 		.page_val        (),
 		.wr_addr         (),
@@ -358,6 +374,7 @@ module pio_core #(
 		.is_page         (),
 		.is_load         (),
 		.load_hi         (load_hi),
+		.wait_to         (wait_to),
 		.page_data       (page_data),
 		.page_val        (page_val)
 	);
@@ -440,6 +457,10 @@ module pio_core #(
 		.pattern     (rd_data1),
 		.mask        (rd_data2),
 		.restart     (pc_restart),
+		.timeout     (wait_to),
+		.rt          (rd_data3),
+		.rate_m1     (rate_m1),
+		.wait_left   (wait_left),
 		.stall       (stall),
 		.delay_stall (delay_stall),
 		.wait_stall  (wait_stall),
@@ -462,11 +483,21 @@ module pio_core #(
 		.pins       (uio_pins),
 		.stall      (serial_stall),
 		.busy       (busy),
+		.rate_m1_o  (rate_m1),
 		.rx_data    (rx_data),
 		.alt_sel    (alt_sel),
 		.alt_out    (alt_out),
 		.alt_oe     (alt_oe)
 	);
+
+`ifdef FORMAL
+	assign f_instr    = instr_q;
+	assign f_exec     = exec_valid;
+	assign f_waiting  = waiting;
+	assign f_take     = cond_take;
+	assign f_jmp_addr = jmp_addr;
+	assign f_ir_load  = ir_load;
+`endif
 
 	// Silence unused signal lint warnings
 	wire _unused = &{ui_in_pins, con_jmp_en, is_in, 1'b0};

@@ -2,7 +2,7 @@
 ; Resets the bus, checks the presence pulse, sends Read ROM (0x33) and reads the 8-byte ROM code
 ; (family, 48-bit serial, CRC8) of the single device on the bus, for example a DS18B20.
 ; Results, as {0, byte} words of the data page: 0xF0-0xF7 = ROM bytes, 0xF8 = presence
-; (0 = a device answered, 1 = none).
+; (0 = a device answered, 1 = none: the program then stops without reading).
 ;
 ; Standard speed slots: reset 480 us low, presence sampled 70 us after release;
 ; write 1 = 6 us low then 64 us released, write 0 = 60 us low then 10 us released;
@@ -33,6 +33,8 @@ start:  LDI   R4, 1
         CALL  us                    ; 480 us after the release
         LDI   R5, 0xF8
         STORE R5, R0, R6            ; presence flag
+        LDI   R7, park
+        JMPA  R7, R6, NEZ           ; no device: stop
         LDI   R1, 0x33              ; Read ROM
         CALL  wbyte
         LDI   R5, 0xF0

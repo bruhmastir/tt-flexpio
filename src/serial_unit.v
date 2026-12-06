@@ -38,6 +38,7 @@ module serial_unit (
     // Status, data, and pin override outputs
     output wire        stall,
     output wire        busy,
+    output wire [15:0] rate_m1_o,   // N - 1, for the WAIT timeout prescaler (stall_unit.v)
     output wire [7:0]  rx_data,
     output reg  [7:0]  alt_sel,
     output reg  [7:0]  alt_out,
@@ -124,6 +125,7 @@ module serial_unit (
     // Status and received data outputs
     assign stall   = is_serial && !done;
     assign busy    = active;
+    assign rate_m1_o = rate_m1;
     assign rx_data = msb_first ? rx_sh : (rx_sh >> align_sh);
 
     // Pin override outputs (active only during shift cycles)

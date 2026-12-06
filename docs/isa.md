@@ -28,7 +28,7 @@ Timing never depends on data, so a program's cycle count can be read off its lis
 | `STORE` | 3 (execute, write, refetch) |
 | `LOAD` | 3 (execute = data read, refetch, register write) |
 | `DELAY N` (assembler form) | N, from 1 to 2048 |
-| `WAIT` | 1 + cycles until the pins match |
+| `WAIT` | 1 + cycles until the pins match (with a timeout: at most `Rt` × N + 1) |
 | `OUT_S`, `IN_S` of `count` bits | `count x N + 2` |
 | `SEND` | 1 + cycles the queue stays full |
 | `RECV` | 1 + cycles the queue stays empty. A `SEND` executed at cycle t lets a waiting `RECV` finish at t + 1 |
@@ -70,6 +70,7 @@ Serial transfers: LSB first unless `MSB` is given. While a transfer runs, the se
 | Assembly | Opcode | Encoding `[10:0]` | Does |
 |---|---|---|---|
 | `WAIT Rpattern, Rmask` | `01000` | `Ra` = pattern, `Rb` = mask | Stall until `(pins & Rmask) == (Rpattern & Rmask)` |
+| `WAIT Rpattern, Rmask, Rt` | `01000` | as above, `Rt` in `[10:8]`, `[1]` = 1 | Also stop after `Rt` periods of N clocks (N = the core's `RATE`, so up to 255 × 65536 cycles). `Rt` is then the periods left: 0 = timed out without a match, at least 1 after a match. `Rt` = 0 at the start tests the pins once (1 cycle) |
 | `DELAY N` | `01001` | `[10:0]` = N - 1 | Take N cycles in total (N = 1..2048). `DELAY 1` is a 1-cycle NOP, `DELAY 0` emits nothing |
 | `RATE Rhi, Rlo` | `01100` | `Ra` = high byte, `Rb` = low byte | Serial bit period N = `{Rhi, Rlo}` clocks, 0 = 65536. N = f_clk / bit rate |
 
@@ -113,6 +114,7 @@ The return stack holds 4 entries; a fifth `CALL` drops the oldest. Stepping past
 | Assembly | Opcode | Encoding | Does |
 |---|---|---|---|
 | `LOAD Rd, Ra, L\|H` | `00010` | `Rd`, `Ra` = address reg, `[0]` = 1 for H | `Rd` = the low (L) or high (H) byte of word `[Ra]` of the data page. 3 cycles; the next instruction can use `Rd` |
+| `LOAD Rd, Ra+, L\|H` | `00010` | as above, `[1]` = 1 | Also `Ra` = `Ra` + 1 (written as the `LOAD` executes; if `Rd` = `Ra`, the loaded byte wins). Walks a table without an `ADD` |
 | `STORE Ra, Rh, Rl` | `01101` | `Rd` = address reg, `Ra` = high byte, `Rb` = low byte | Word `[Ra]` of the data page = `{Rh, Rl}`. 3 cycles; storing into the next word runs the new word |
 | `PAGE CODE, n` | `01011` | `[10]` = 0, `[0]` = n | The next **taken** jump (`JMP`, `CALL`, `JMPA`, `JMPB`) goes to page n. Not-taken jumps and plain stepping stay in the current page. `RET` returns to the caller's page and cancels a pending `PAGE CODE` |
 | `PAGE DATA, n` | `01011` | `[10]` = 1, `[0]` = n | `STORE` writes and `LOAD` reads page n from now on |

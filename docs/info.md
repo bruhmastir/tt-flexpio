@@ -11,13 +11,13 @@ The cores run side by side (for example a UART receiver and a transmitter at onc
 
 **Each core.** A pipeline (fetch into an instruction register, execute) at 60 MHz: one instruction per clock, except that every jump-type instruction (`JMP`, `JMPA`, `JMPB`, `CALL`, `RET`) takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles. 8 registers of 8 bits, an 8-bit ALU
 (`ADD SUB AND OR XOR NOT`, shift and rotate right `SHR ROR`, nibble swap `SWAP`), `JMP`, conditional jumps (`JMPA`: zero / non-zero / bit set / bit clear;
-`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. The `LOAD Rd, Ra, L|H` instruction reads one byte of a memory word into a register (3 clocks), so colour tables, packet payloads and lookup tables can live in memory as data. All inputs pass through two-flop synchronisers.
+`JMPB`: `== != < >=`), and `CALL`/`RET` with a 4-deep return stack. `STORE Ra, Rh, Rl` writes the instruction word `{Rh, Rl}` to address `Ra`, so a program can build or patch code; it takes 3 clocks (execute, write, refetch), and the word after it is fetched after the write, so even storing over the next instruction works. The `LOAD Rd, Ra, L|H` instruction reads one byte of a memory word into a register (3 clocks), so colour tables, packet payloads and lookup tables can live in memory as data; `LOAD Rd, Ra+, L|H` also steps `Ra` to the next word. All inputs pass through two-flop synchronisers.
 
 **Pins.**
 - `OUT_P` / `OUT_I` set the selected pins to a register value or an immediate bit. A mode field decides what the other pins do: hold, drive 0, or release (high-Z). Release gives open-drain lines for I2C.
 - `PINOWN` gives pins an owner (a core number). A core's `OUT_P`/`OUT_I` and serial unit only change pins it owns. With one core, all pins belong to core 0 after reset.
 - `IN_P` reads the pins into a register.
-- `WAIT` stalls until the pins match a pattern; `DELAY` stalls for 1 to 2048 cycles.
+- `WAIT` stalls until the pins match a pattern; `WAIT Rp, Rm, Rt` also gives up after `Rt` periods of the core's `RATE` clock and leaves the periods left in `Rt` (0 = timed out), so a missing device or a dead line cannot hang a program. `DELAY` stalls for 1 to 2048 cycles.
 
 **Mailboxes.** Cores pass bytes through queues 2 messages deep, one per direction. `SEND n, Rs` queues a byte for core n and stalls only while that queue is full; `RECV Rd, n` takes the oldest message from core n and stalls only while there is none. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so cores stay cycle-exact with each other. `MBOX Rd, IN/OUT` reads which queues have messages or are full without stalling. In the status view, page 0 (`ui[2:0]` = 0) shows the `RECV`/`SEND` stall bits and page 1 the queue counts.
 
@@ -88,16 +88,18 @@ All of these are in `test/assembling/`, and each has a cocotb test that runs it:
 | `spi_read.asm` | 3-wire SPI: one SIO line wired to pins 0 and 2 | 0 SIO out, 1 SCK, 2 SIO in, 3 CS |
 | `i2c_rw.asm` | I2C master, about 375 kHz, with clock stretching: write then read device `0x50` | 0 SDA, 1 SCL (open-drain) |
 | `uart_full_duplex_rx.asm` + `uart_full_duplex_tx.asm` | full-duplex UART bridge on both cores: core 0 receives, hands each byte to core 1 through the mailbox, core 1 transmits | 1 RX (core 0), 4 TX (core 1) |
+| `uart_full_duplex_rx.asm` + `uart_upper_tx.asm` | full-duplex echo in upper case: same receiver, core 1 turns a-z into A-Z and transmits; keeps listening while it answers | 1 RX (core 0), 0 TX (core 1) |
 | `usb_ls_tx.asm` + `usb_ls_packet.asm` | low-speed USB (1.5 Mbit/s) transmit: core 1 builds a data packet and its CRC16, core 0 does NRZI, bit stuffing and end of packet. `usb_packet.py` makes core 1's program for any payload; reload core 1 alone for each packet | 0 D+, 1 D- |
 | `spi_modes.asm` | SPI master in firmware, modes 0-3, full duplex | 0 MOSI, 1 SCK, 2 MISO, 3 CS |
 | `ps2_rx.asm` | PS/2 host receive (keyboard), parity and framing checks, results stored in memory from `0xF0` | 0 DATA, 1 CLK |
 | `swd_read.asm` | SWD host: reads an Arm target's debug port ID | 0 SWDIO, 1 SWCLK |
 | `ws2812.asm` | WS2812 / NeoPixel LEDs, 800 kHz, colours from a table read with `LOAD` | 0 DIN |
-| `onewire_rom.asm` | 1-Wire master: reset, presence, Read ROM; ROM code stored in memory from `0xF0` | 0 DQ (open-drain) |
+| `onewire_rom.asm` | 1-Wire master: reset, presence, Read ROM; ROM code stored in memory from `0xF0`; stops if no device answers | 0 DQ (open-drain) |
+| `ds18b20_temp.asm` | DS18B20 thermometer: Convert T, polls until done, reads the scratchpad (memory from `0xF0`) and measures again; `flexpio_host.py` checks the CRC and gives °C | 0 DQ (open-drain) |
 | `nec_ir.asm` | NEC infrared remote decoder with address and command checks; result in memory at `0xF0` | 0 IR receiver output |
 
 Assemble one with `python3 test/assembling/assembler.py uart_echo.asm uart_echo.hex`, then load the hex words as above.
-`docs/demo.md` and `test/host/flexpio_host.py` show how to run every example from the demo board's RP2350 in MicroPython.
+`docs/demo.md` and `test/host/flexpio_host.py` show how to run every example from the demo board's RP2350 in MicroPython. With nothing wired up, `fp.check_all()` loads every example with readback and runs a self-test on both cores (`selftest.asm`: known values in R1-R7, no pins driven); `fp.tour()` then walks through every demo.
 
 **Quick test with UART echo.**
 1. Load `uart_echo.asm`.

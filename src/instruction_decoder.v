@@ -31,6 +31,7 @@ module instruction_decoder (
 	output wire [2:0]  bit_index,         // JMPA bit-test index ([4:2])
 	output wire        is_load,           // LOAD Rd, Ra, L|H
 	output wire        load_hi,           // LOAD: [0] 1 = high byte
+	output wire        wait_to,           // WAIT: [1] 1 = timeout (Rt in [10:8] periods of RATE), Rt = periods left
 	output wire        store_en,		  // Write the value of 2 registers to Imem
 	output wire		   set_owner,		  // PINOWN instruction
 	output wire        is_send,           // SEND n, Rs: data is rd_data1 ([7:5])
@@ -151,7 +152,9 @@ module instruction_decoder (
 
 
 	// Register Address Decoding
-	assign wr_addr  = reg0; // Our destination register, if any, is always addressed in bits [10:8]
+	// The destination register is in [10:8], except for LOAD's increment (Ra+, [1]): it writes
+	// Ra + 1 to Ra ([7:5]) as it executes. (LOAD's loaded byte goes to [10:8] 2 cycles later: pio_core.)
+	assign wr_addr  = op_load ? reg1 : reg0;
 
 	assign rd_addr1 = reg1; // If we are reading from a register, this is our primary read register
 
@@ -162,7 +165,7 @@ module instruction_decoder (
 	// Register File Input
 	// Flags
 	wire loads_imm  = op_ldi;
-	wire loads_pins = op_in_p | op_in_s | op_recv | op_mbox; // "I/O unit" source (pins, serial, mailbox)
+	wire loads_pins = op_in_p | op_in_s | op_recv | op_mbox | op_load | op_wait; // "I/O unit" source (pins, serial, mailbox, LOAD's Ra + 1, WAIT's periods left)
 	wire loads_reg  = op_mov;
 	// Use Flag to form signal to mux
 	assign wr_data_src_sel = loads_imm  ? 2'b00 : // If it loads an immediate -> 00
@@ -170,13 +173,15 @@ module instruction_decoder (
 							 loads_reg  ? 2'b10 : // If it loads from another register -> 10
 							 2'b11; // Default to ALU output -> 11
 
-	// Write Enable (active for LDI, MOV, ALU, IN_P, IN_S, RECV, MBOX)
+	// Write Enable (active for LDI, MOV, ALU, IN_P, IN_S, RECV, MBOX, LOAD Ra+, WAIT with timeout)
 	assign wr_en    = is_in     ||  // When it is an input
 					  op_recv   ||  // Or a mailbox read (RECV, MBOX)
 					  op_mbox   ||
 					  is_alu    ||  // Or an ALU Op
 					  loads_imm ||  // Or loads an Immediate to a register
-					  loads_reg;    // Or copies data from another regiser
+					  loads_reg ||  // Or copies data from another regiser
+					  (op_load && instr[1]) ||  // LOAD Rd, Ra+: Ra = Ra + 1
+					  (op_wait && instr[1]);    // WAIT with timeout: Rt = periods left
 
 
 	// ALU Operation Mapping (only meaningful when is_alu; ALU ops are all 10XXX)
@@ -196,6 +201,7 @@ module instruction_decoder (
 	assign target_src    = op_jmpa | op_jmpb;   // JMPA/JMPB take their target from rd_data3
 	assign is_load       = op_load;             // LOAD (writes Rd 2 cycles later, in pio_core)
 	assign load_hi       = instr[0];
+	assign wait_to       = instr[1];
 	assign store_en		 = op_store;			// STORE instruction
 	assign set_owner	 = op_pinown;			// PINOWN instruction
 
