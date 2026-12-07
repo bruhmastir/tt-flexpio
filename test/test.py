@@ -1487,3 +1487,77 @@ async def test_usb_ls_tx(dut):
         assert got == [0x80, pid] + payload + [crc & 0xFF, crc >> 8], (pid, payload, got)
         assert stuffed == usb_stuff_count(pid, payload)
         assert await h.read_dmem(0, 2) == [0, 0], "GO cleared"
+
+
+async def spi_mode_slave(h, cpol, cpha, reply, log, stop):
+    idle = str(cpol)
+    out = [(reply >> (7 - k)) & 1 for k in range(8)]
+    got, lead, trail, nxt, unstable = 0, 0, 0, 0, 0
+    prev_sck, prev_cs, mosi_hist = idle, "1", ["0", "0", "0"]
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, mosi = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
+        if cs != prev_cs and {cs, prev_cs} == {"0", "1"}:
+            log.setdefault("sck_at_cs", []).append(sck)
+            if cs == "0" and cpha == 0:
+                h.set_uio_bit(2, out[0])
+                nxt = 1
+        if cs == "0" and sck != prev_sck:
+            leading = prev_sck == idle
+            lead += leading
+            trail += not leading
+            sample = leading if cpha == 0 else not leading
+            if sample:
+                if len(set(mosi_hist[-2:] + [mosi])) != 1:
+                    unstable += 1
+                got = (got << 1) | (mosi == "1")
+            elif nxt < 8:
+                h.set_uio_bit(2, out[nxt])
+                nxt += 1
+        mosi_hist.append(mosi)
+        prev_sck, prev_cs = sck, cs
+    log.update(got=got, lead=lead, trail=trail, unstable=unstable)
+
+
+@cocotb.test()
+async def test_spi_modes_firmware(dut):
+    """spi_modes.asm (firmware, full duplex) in all four modes against a mode-aware slave."""
+    h = await setup(dut)
+    src = open(os.path.join(ASM_DIR, "spi_modes.asm")).read()
+    for mode, reply in ((0, 0x3C), (1, 0x96), (2, 0x5A), (3, 0xC1)):
+        cpol, cpha = mode >> 1, mode & 1
+        prog = assemble(src.replace(".equ IDLE, 0", f".equ IDLE, {2 * cpol}")
+                           .replace(".equ PHASE, 0", f".equ PHASE, {cpha}"))
+        sym = {}
+        assemble(src, sym)
+        h.set_uio_bit(2, 0)
+        await h.halt(1)
+        await h.load(0, prog)
+        log, stop = {}, [False]
+        slave = cocotb.start_soon(spi_mode_slave(h, cpol, cpha, reply, log, stop))
+        await h.restart(1)
+        p = await wait_pc(h, 0, sym["PARK"], 400)
+        stop[0] = True
+        await slave
+        assert log["got"] == 0xA5 and log["lead"] == 8 and log["trail"] == 8, (mode, log)
+        assert log.get("sck_at_cs") == [str(cpol)] * 2 and log["unstable"] == 0, (mode, log)
+        assert p["regs"][2] == reply, mode
+
+
+SELFTEST_REGS = {1: 0x1234, 2: 0x0F0F, 3: 0x2143, 4: 0x1D3B, 5: 0x091A, 6: 0x3412, 7: 0x0012, 8: 0, 9: 0x000F}
+
+
+@cocotb.test()
+async def test_selftest(dut):
+    """selftest.asm on each core in turn: the values flexpio_host.py checks on the board."""
+    h = await setup(dut)
+    prog = assemble_file("selftest.asm")
+    park = label_addr("selftest.asm", "park")
+    for core in (0, 1):
+        await h.load(core, prog)
+        await h.restart(1 << core)
+        p = await wait_pc(h, core, park)
+        assert {r: p["regs"][r] for r in SELFTEST_REGS} == SELFTEST_REGS, (core, p["regs"])
+        await h.halt(1 << core)
+    assert (await h.read_cfg(0x06))[0] == 0, "no flags"
