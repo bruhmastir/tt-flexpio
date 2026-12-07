@@ -3,7 +3,7 @@ project:
   title:        "FlexPIO"      # Project title
   author:       "Ahmet Aslan"      # Your name
   discord:      "bruhmastir"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "A programmable protocol-emulator with two cores: 32-bit ISA, 512 instruction words per core, 1 KB shared data memory, 16 registers per core, 20 programmable pins and an SPI host port (v3)."      # One line description of what your project does
+  description:  "A programmable protocol-emulator with two cores: 32-bit ISA, 512 instruction words per core, 1 KB shared data memory, 16 x 16-bit registers per core, 20 programmable pins and an SPI host port (v3)."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     60000000  # Clock frequency in Hz (or 0 if not applicable)
 

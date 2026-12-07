@@ -19,22 +19,24 @@ The judging puts flexibility first, so the design question was not "how do I bui
 
 - **Two cores, 60 MHz.** Each core has its own 512 x 32 dual-port SRAM for instructions: port A fetches, port B takes writes from the host and from `CSTORE` without ever costing a fetch.
   - 32-bit instructions: 6-bit opcode, 3 side-set bits, 23 operand bits.
-  - Per core: 16 x 8-bit registers (`R0` reads 0), ALU (`ADD SUB AND OR XOR`, shifts and rotates by 0-7, `NOT SWAP BREV PAR`, register or immediate operand), 4-deep return stack, serial unit.
+  - Per core: 16 x 16-bit registers (`R0` reads 0), a 16-bit ALU (`ADD SUB AND OR XOR`, shifts and rotates by 0-15, `NOT SWAP BREV BREVB PAR`, register or 11-bit immediate operand), `LDI` with a 16-bit constant, 4-deep return stack, serial unit.
 - **Cycle-exact timing:**
   - One instruction per clock. Every jump-type instruction takes exactly 2 clocks, **taken or not**, so timing never depends on data. Both sides of a branch cost the same, and a program can count its timing exactly.
   - Branches carry a 9-bit target: `BR` (register or immediate compare), `BRBIT`, `DJNZ`. In v2 a conditional jump needed an `LDI` of the target and a register.
   - `DELAY` (1-65536 cycles) and `WAIT` (stall until the pins match a register or immediate pattern, optionally giving up after a number of bit periods).
   - Pipeline: the SRAM registers the fetch address, an instruction register holds the word and its decoded control flags, then execute. There is no branch prediction, because it would make timing depend on history.
 - **Side-set:** every instruction can also set 2 consecutive pins in the same cycle (SPI SCK + CS, I2C SCL + SDA, USB D+/D-, SWD SWCLK + SWDIO).
-- **Data memory:** 1024 bytes shared by both cores, one port each, so the cores never wait for each other. `LOAD`/`STORE` address `base + Ra`. Two writes to one word in a cycle are merged (different bytes) or won by core 0 (same byte); small write buffers make a read of a word the other core is writing return the right bytes. The host uses idle port cycles.
-- **Code as data:** `CSTORE` writes any four registers as an instruction word into either core's memory, so programs can build code and protocols can be hot-swapped.
-- **Mailboxes:** a 2-deep queue each way between the cores. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so two cores stay cycle-exact with each other.
+- **Data memory:** 1024 bytes shared by both cores, one port each, so the cores never wait for each other. `LOAD`/`STORE` read and write a byte or a 16-bit word at `base + Ra`, so one register reaches all 1024 bytes. Two writes to one word in a cycle are merged (different bytes) or won by core 0 (same byte); small write buffers make a read of a word the other core is writing return the right bytes. The host uses idle port cycles.
+- **Code as data:** `CSTORE` writes two 16-bit registers as an instruction word into either core's memory, so programs can build code and protocols can be hot-swapped.
+- **Mailboxes:** a 2-deep queue of 16-bit messages each way between the cores. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so two cores stay cycle-exact with each other.
 - **Pins:** 20 pins for programs, in three 8-bit groups (`uio` bidirectional, `uo` outputs, `ui` inputs).
   - `OUT_I` gives every selected pin its own immediate bit; the mode decides what the core's other pins do: hold, drive 0, or release. "Release" makes open-drain buses possible without special hardware.
   - Every pin is free after reset or owned by one core. `PINOWN` claims free pins and frees the core's own; nothing moves automatically. Writes to pins a core does not own are skipped and set a sticky fault flag.
-- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-8 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit), LSB or MSB first, with an optional clock on any pin in SPI modes 0-3.
+- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-16 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit), LSB or MSB first, with an optional clock on any pin in SPI modes 0-3.
 - **Host port:** an SPI target on 4 pins replaces v2's pin loader and debug view. It loads both memories, writes config, halts, runs and restarts each core, and reads a core's PC and registers (`PEEK`) and the data memory. The host never stalls a core: where it shares a port with a core, the core wins, and reads report with wait bytes when the data is ready.
-- **Deferred, but encoded now:** `READ_IMEM`, host FIFOs, `STEP`, `IRQ`, `JMPR`, `BRQ`, data-memory write protection and a `DBG` view each have their opcode or command, config register and RTL hook reserved, so adding one later fills it in without re-encoding.
+- **Deferred, but encoded now:** `READ_IMEM`, a `DBG` view, host FIFOs, `STEP`, `IRQ`, `JMPR`, `BRQ` and data-memory write protection each have their opcode or command, config register and RTL hook reserved, so adding one later fills it in without re-encoding.
+- **Helpers, also reserved now:** a CRC unit per core (CRC5 to CRC32, optionally fed by every serial bit) and line coding in the serial unit (NRZI, bit stuffing, Manchester, differential output, gapless chaining). They are what make the stretch goals reachable: low-speed USB receive and 10BASE-T Ethernet.
+- **Why 16-bit registers:** **[you]** (for example: `RATE`, `DELAY`-style counts, CRC16 and 16-bit transfers each fit one register, `CSTORE` needs two registers instead of four, and one register addresses all of data memory).
 
 ### Design decisions worth explaining
 
@@ -85,6 +87,9 @@ None of the protocols after SPI use protocol hardware: they are written entirely
 ## 4. Verification
 
 ### Approach
+
+> v3 keeps this approach and adds a verification gate on every build step (directed tests, a place in the random test, formal properties where the spec asks, a mutation run with survivors explained) and a functional coverage report (instruction x condition x stall, every host command, every memory conflict case). Describe both here once they exist.
+
 - **Pins only.** Every test drives and observes the chip only through its 24 pins, the way the real host does, with no internal signal names. So the same tests run on the RTL and on the gate-level netlist, where internal names no longer exist.
 - **The host models the other device.** Tests don't check that "the shift register held the right value". They model a real receiver or sender and check what it sees:
   - a UART receiver that checks every edge to within 2 % of a bit, and a sender running 2 % fast and 2 % slow;
@@ -152,8 +157,8 @@ The timing story is worth telling.
 - USB is transmit only.
 - The SRAMs have no reset, so the host must load a program after power-up. This is by design.
 - The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
-- More cores: the mailbox, pin owners, `CSTORE` and host commands already take a core number; the limit is area (one 512 x 32 SRAM per core).
-- Optional helpers in reserve opcodes: a CRC unit per core, and NRZI, bit stuffing and Manchester coding in the serial unit (Ethernet transmit).
+- More cores: the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number and the RTL is parameterised by `NUM_CORES`; the limit is area (one 512 x 32 SRAM per core).
+- Stretch goals, to report honestly as reached or not: low-speed USB device receive (firmware first, then with the helpers), 10BASE-T transmit, and a 10BASE-T receive attempt. Ethernet frames must fit the 1024-byte data memory, and 10BASE-T needs a ±100 ppm clock.
 - Not yet tried on hardware.
 
 ## 7. Use of AI tools
