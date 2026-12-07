@@ -34,7 +34,7 @@ module core #(
 	// Data memory (dmem.v): a read's data comes back in the next cycle
 	output wire        dm_rd,
 	output wire        dm_wr,
-	output wire [9:0]  dm_addr,       // byte address (a word access ignores bit 0)
+	output wire [10:0] dm_addr,       // byte address (a word access ignores bit 0); dmem.v uses its low DM_AW bits
 	output wire        dm_word,
 	output wire [15:0] dm_wdata,      // byte access: the byte in [7:0]
 	input  wire [15:0] dm_rdata,      // the word containing the byte
@@ -242,7 +242,7 @@ module core #(
 
 	// ------------------------------------------------------------------ LOAD (first cycle) and its address
 	wire        finish_ld1 = exec && o_load;              // LOAD's first cycle: the read is issued
-	wire [9:0]  ld_addr    = ir[14:5] + ra[9:0];
+	wire [10:0] ld_addr    = {1'b0, ir[14:5]} + ra[10:0];   // base 0-1023 + index, mod the memory size
 
 	// ------------------------------------------------------------------ control flow
 	wire        take   = o_jmp || o_call || (o_bform && cond);

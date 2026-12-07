@@ -24,6 +24,7 @@ from assembler import assemble  # noqa: E402
 from flexpio_model import Chip  # noqa: E402
 
 HALF = 4          # SCK half period in clocks: SCK = f / 8
+DM_BYTES = 2048 if os.environ.get("DM_AW") == "11" else 1024   # make DM_AW=11: 2 KB data memory
 
 
 class Host:
@@ -213,7 +214,7 @@ async def test_alu_branches_against_model(dut):
     await h.run(1)
     end = words.index(assemble("end: JMP end")[0]) if False else 20
     p = await wait_pc(h, 0, end)
-    ch = Chip(1)
+    ch = Chip(1, DM_BYTES)
     ch.write_imem(0, 0, words)
     ch.restart()
     ch.run_until(lambda: ch.cores[0].pc == end and ch.cores[0].busy == 0, 1000)
@@ -482,7 +483,7 @@ async def test_random_programs(dut):
             await h.load(c, progs[c])
         await h.restart(3)
         ends = [len(p) - 1 for p in progs]
-        ch = Chip(2)
+        ch = Chip(2, DM_BYTES)
         ch.write_dmem(0x100, init)
         for c in range(2):
             ch.write_imem(c, 0, progs[c])
@@ -1663,3 +1664,29 @@ end:    JMP  end
         await h.run(1)
     p = await wait_pc(h, 0, 3)
     assert p["regs"][1] == 3000 and p["regs"][2] == 0, p["regs"][1:3]
+
+
+@cocotb.test()
+async def test_dmem_2k(dut):
+    """Only with make DM_AW=11 (passes at once otherwise): the upper KB is separate from the lower
+    one, for the host and for LOAD/STORE with an index register above 1023."""
+    if DM_BYTES != 2048:
+        dut._log.info("1 KB data memory: nothing to check")
+        return
+    h = await setup(dut)
+    await h.write_dmem(0x010, [0x11, 0x22])
+    await h.write_dmem(0x410, [0x33, 0x44])
+    assert await h.read_dmem(0x010, 2) == [0x11, 0x22]
+    assert await h.read_dmem(0x410, 2) == [0x33, 0x44]
+    await h.load(0, """
+        LDI   R1, 0x7FE
+        LDI   R2, 0xBEEF
+        STORE.W R2, [R1]
+        LDI   R3, 0x400
+        LOAD.W R4, [0x10 + R3]
+end:    JMP   end
+    """)
+    await h.run(1)
+    p = await wait_pc(h, 0, 5)
+    assert p["regs"][4] == 0x4433
+    assert await h.read_dmem(0x7FE, 2) == [0xEF, 0xBE]
