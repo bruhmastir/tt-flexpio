@@ -135,8 +135,8 @@
   "//": "Absolute die size",
   "FP_SIZING": "absolute",
 
-  "//grt_congestion": "0 (was 1, 2026-12-07): a run that cannot global-route stops there (~1 h) instead of running detailed routing into the 6 h CI limit.",
-  "GRT_ALLOW_CONGESTION": 0,
+  "//grt_congestion": "1 again (2026-12-07): with the floorplan obstructions global routing ends with only 39 overflows (run e799a24), which detailed routing should clear. Was 0 while runs left thousands, so they stopped after global routing instead of at the 6 h CI limit.",
+  "GRT_ALLOW_CONGESTION": 1,
 
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
