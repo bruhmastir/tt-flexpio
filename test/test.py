@@ -1287,3 +1287,110 @@ async def test_onewire_no_device(dut):
     w.cancel()
     assert len(lows) == 1
     assert await h.read_dmem(0x108, 1) == [1]
+
+
+async def ds18b20_device(h, scratch, log, busy_slots=5):
+    """DS18B20 on pin 0: presence after every reset, ROM command (only Skip ROM 0xCC), then a
+    function: Convert T (0x44: the next busy_slots read slots answer 0, then 1) or Read
+    Scratchpad (0xBE: the 9 bytes, LSB first). Logs every command byte."""
+    dut = h.dut
+    pull = [False]
+    log.update(high_driven=0, cmds=[], resets=0, bad_slots=0)
+
+    def line_update():
+        m = h.pad_bit(0)
+        log["high_driven"] += m == "1"
+        h.set_uio_bit(0, 0 if (m == "0" or pull[0]) else 1)
+
+    async def change():
+        await First(Edge(dut.uio_oe), Edge(dut.uio_out))
+        line_update()
+
+    async def low_time():
+        while h.pad_bit(0) != "0":
+            await change()
+        t0 = get_sim_time("ns")
+        while h.pad_bit(0) == "0":
+            await change()
+        return (get_sim_time("ns") - t0) / US_NS
+
+    async def send_bit(b):
+        while h.pad_bit(0) != "0":
+            await change()
+        if not b:
+            pull[0] = True
+            line_update()
+            await Timer(30 * US_NS, unit="ns")
+            pull[0] = False
+            line_update()
+        t = await low_time() if h.pad_bit(0) == "0" else 0
+        if t > 15:
+            log["bad_slots"] += 1
+
+    line_update()
+    while True:
+        t = await low_time()
+        if t < 480:
+            log["bad_slots"] += 1                 # a slot where a reset was due
+            continue
+        log["resets"] += 1
+        await Timer(30 * US_NS, unit="ns")
+        pull[0] = True
+        line_update()
+        await Timer(120 * US_NS, unit="ns")
+        pull[0] = False
+        line_update()
+        for _ in range(2):                        # ROM command, function command
+            cmd = 0
+            for k in range(8):
+                low = await low_time()
+                if not (1 <= low <= 15 or 60 <= low <= 120):
+                    log["bad_slots"] += 1
+                cmd |= (low < 15) << k
+            log["cmds"].append(cmd)
+            if cmd != 0xCC:
+                break
+        if cmd == 0x44:
+            for i in range(busy_slots + 1):
+                await send_bit(i == busy_slots)
+            log["converted"] = log.get("converted", 0) + 1
+        elif cmd == 0xBE:
+            for i in range(72):
+                await send_bit((scratch[i // 8] >> (i % 8)) & 1)
+            log["reads"] = log.get("reads", 0) + 1
+
+
+def ds18b20_celsius(sp):
+    """Temperature from the 9 scratchpad bytes, or None if the CRC is wrong."""
+    if crc8_maxim(sp[:8]) != sp[8]:
+        return None
+    raw = sp[0] | (sp[1] << 8)
+    return (raw - 0x10000 if raw & 0x8000 else raw) / 16
+
+
+@cocotb.test()
+async def test_ds18b20(dut):
+    """ds18b20_temp.asm against the DS18B20 model at -10.125 C (0xFF5E): commands in order, the
+    conversion polled to the end, the 9 scratchpad bytes in the data memory, read while it runs."""
+    h = await setup(dut)
+    scratch = [0x5E, 0xFF, 0x4B, 0x46, 0x7F, 0xFF, 0x02, 0x10]
+    scratch.append(crc8_maxim(scratch))
+    await h.load(0, assemble_for_mhz("ds18b20_temp.asm", "US_PAD", SIM_MHZ, 2))
+    log = {}
+    dev = cocotb.start_soon(ds18b20_device(h, scratch, log))
+    await h.run(1)
+    for _ in range(200):
+        await ClockCycles(dut.clk, SIM_MHZ * 100)
+        if log.get("reads"):
+            break
+    await ClockCycles(dut.clk, SIM_MHZ * 200)
+    got = await h.read_dmem(0x100, 10)
+    dev.cancel()
+    assert log["high_driven"] == 0 and log["bad_slots"] == 0
+    assert log["cmds"][:4] == [0xCC, 0x44, 0xCC, 0xBE]
+    assert log.get("converted", 0) >= 1 and log.get("reads", 0) >= 1
+    assert got == scratch + [0]
+    assert ds18b20_celsius(got[:9]) == -10.125
+    bad = list(got[:9])
+    bad[0] ^= 1
+    assert ds18b20_celsius(bad) is None

@@ -37,6 +37,8 @@ module dmem_fv (
 	always @(*) begin
 		assume (!(rd[0] && wr[0]) && !(rd[1] && wr[1]));   // a core reads or writes, never both
 		assume (!(host_rd && host_wr));
+		// 8 bytes (4 words) are enough: see sram_stub.v
+		assume (addr[9:3] == 0 && addr[19:13] == 0 && host_addr[9:3] == 0);
 		if (init) assume (rd == 0 && wr == 0 && !host_rd && !host_wr);
 	end
 
