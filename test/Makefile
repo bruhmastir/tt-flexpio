@@ -10,6 +10,12 @@ SRC_DIR = $(PWD)/../src
 # List all Verilog files needed for the simulation
 PROJECT_SOURCES += project.v
 PROJECT_SOURCES += core.v
+PROJECT_SOURCES += decoder.v
+PROJECT_SOURCES += regfile.v
+PROJECT_SOURCES += alu.v
+PROJECT_SOURCES += branch_unit.v
+PROJECT_SOURCES += stall_unit.v
+PROJECT_SOURCES += program_counter.v
 PROJECT_SOURCES += serial_unit.v
 PROJECT_SOURCES += pins.v
 PROJECT_SOURCES += imem.v

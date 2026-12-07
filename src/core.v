@@ -11,6 +11,12 @@
 // When it runs again it refetches the instruction it had not finished (1 bubble), so code written
 // by the host while it was halted is seen. Restart: address 0, return stack, stalls, serial unit
 // and LOAD cleared; registers and pins are kept (as v2).
+//
+// Blocks: decoder.v (opcode flags, register numbers), regfile.v, alu.v, branch_unit.v (the branch
+// decision), stall_unit.v (DELAY, WAIT), program_counter.v (fetch, instruction register, return
+// stack, halt/resume), serial_unit.v (IN_S/OUT_S). This file wires them and holds what touches
+// several of them: the execute/finish timing, LOAD's second cycle, the register write port and the
+// requests to the memories, pins and mailbox.
 `default_nettype none
 
 module core #(
@@ -71,7 +77,7 @@ module core #(
 	// Host view (PEEK)
 	input  wire [3:0]  dbg_reg,
 	output wire [15:0] dbg_reg_data,
-	output reg  [8:0]  pc_e,
+	output wire [8:0]  pc_e,
 	output wire [7:0]  status0,       // {halted, stalled, ld2, delay, wait, serial busy, send stall, recv stall}
 	output wire [2:0]  stack_depth
 `ifdef FORMAL
@@ -85,217 +91,94 @@ module core #(
 );
 	`include "flexpio_isa.vh"
 
-	// ------------------------------------------------------------------ fetch / pipeline state
-	reg  [8:0]  fa;         // address the memory output belongs to
-	reg         dv;         // the memory output is on the program's path
-	reg  [31:0] ir;
-	reg         valid_e;    // ir holds an instruction (not a bubble)
-	reg         halted_q;
-	reg         ld2;        // second cycle of a LOAD
-	reg  [3:0]  ld_rd;
-	reg         ld_w, ld_hi;
-	reg         ss_done;    // side-set of the instruction in execute already applied (stalling instr)
-	reg  [8:0]  ret0, ret1, ret2, ret3;
-	reg  [2:0]  depth;
-
-	wire resume = halted_q && !halted && !restart;
-	wire run    = !halted && !restart;
-
-	wire [5:0] op = ir[31:26];
-	wire [3:0] f_rd = ir[22:19];
+	// ------------------------------------------------------------------ decode
+	wire [31:0] ir;
+	wire        valid_e, run, resume, redirect, advance;
+	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
+	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz;
+	wire o_ctl, o_bform, o_wt;
+	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
-	wire [3:0] f_rb = ir[14:11];
 	wire [3:0] b_ra = ir[20:17];
-	wire [3:0] b_rb = ir[16:13];
+	decoder u_dec (
+		.ir(ir), .o_in_p(o_in_p), .o_in_pi(o_in_pi), .o_out_p(o_out_p), .o_out_i(o_out_i),
+		.o_pinown(o_pinown), .o_in_s(o_in_s), .o_out_s(o_out_s), .o_rate(o_rate), .o_ratei(o_ratei),
+		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
+		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
+		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz),
+		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
+	);
 
-	// Opcode flags (a reserved opcode matches none: a 1-cycle NOP)
-	wire o_in_p   = op == OP_IN_P,   o_in_pi  = op == OP_IN_PI;
-	wire o_out_p  = op == OP_OUT_P,  o_out_i  = op == OP_OUT_I;
-	wire o_pinown = op == OP_PINOWN;
-	wire o_in_s   = op == OP_IN_S,   o_out_s  = op == OP_OUT_S;
-	wire o_rate   = op == OP_RATE,   o_ratei  = op == OP_RATEI;
-	wire o_wait   = op == OP_WAIT,   o_waiti  = op == OP_WAITI;
-	wire o_delay  = op == OP_DELAY;
-	wire o_load   = op == OP_LOAD,   o_store  = op == OP_STORE;
-	wire o_send   = op == OP_SEND,   o_recv   = op == OP_RECV,  o_mbox = op == OP_MBOX;
-	wire o_cstore = op == OP_CSTORE;
-	wire o_ldi    = op == OP_LDI,    o_mov    = op == OP_MOV;
-	wire o_alu    = op == OP_ALU,    o_alui   = op == OP_ALUI;
-	wire o_jmp    = op == OP_JMP,    o_call   = op == OP_CALL,  o_ret  = op == OP_RET;
-	wire o_br     = op == OP_BR,     o_bri    = op == OP_BRI;
-	wire o_brbit  = op == OP_BRBIT,  o_djnz   = op == OP_DJNZ;
-	wire o_ctl    = o_jmp || o_call || o_ret || o_br || o_bri || o_brbit || o_djnz;
-	wire o_bform  = o_br || o_bri || o_brbit || o_djnz;     // branch register layout
-	wire o_serial = o_in_s || o_out_s;
-	wire o_wt     = o_wait || o_waiti;
+	// ------------------------------------------------------------------ registers
+	wire [15:0] ra, rb, rc;
+	reg         wr_en;
+	reg  [3:0]  wr_a;
+	reg  [15:0] wr_d;
+	regfile u_rf (
+		.clk(clk), .rst_n(rst_n), .ra_i(ra_i), .rb_i(rb_i), .rc_i(f_rd), .dbg_i(dbg_reg),
+		.ra(ra), .rb(rb), .rc(rc), .dbg(dbg_reg_data), .wr_en(wr_en), .wr_a(wr_a), .wr_d(wr_d)
+	);
 
-	// ------------------------------------------------------------------ register file
-	reg  [15:0] rf [0:15];       // rf[0] is never written (R0 reads 0); declared so every index is in range
-	wire [3:0]  ra_i = o_bform ? b_ra : f_ra;
-	wire [3:0]  rb_i = o_bform ? b_rb : f_rb;
-	wire [15:0] ra = (ra_i == 4'd0) ? 16'd0 : rf[ra_i];
-	wire [15:0] rb = (rb_i == 4'd0) ? 16'd0 : rf[rb_i];
-	wire [15:0] rc = (f_rd == 4'd0) ? 16'd0 : rf[f_rd];    // Rd field as a source (STORE, OUT_S, CSTORE, WAIT Rt)
-	assign dbg_reg_data = (dbg_reg == 4'd0) ? 16'd0 : rf[dbg_reg];
-
-	// ------------------------------------------------------------------ ALU
-	wire [15:0] imm11 = {{5{ir[14]}}, ir[14:4]};
-	wire [15:0] opb   = o_alui ? imm11 : rb;
-	wire [3:0]  sh    = opb[3:0];
-	reg  [15:0] alu_y;
-	integer k;
-	always @(*) begin
-		alu_y = 16'd0;
-		case (ir[3:0])
-			ALU_ADD:   alu_y = ra + opb;
-			ALU_SUB:   alu_y = ra - opb;
-			ALU_AND:   alu_y = ra & opb;
-			ALU_OR:    alu_y = ra | opb;
-			ALU_XOR:   alu_y = ra ^ opb;
-			ALU_SHL:   alu_y = ra << sh;
-			ALU_SHR:   alu_y = ra >> sh;
-			ALU_ROL:   alu_y = (ra << sh) | (ra >> (5'd16 - {1'b0, sh}));
-			ALU_ROR:   alu_y = (ra >> sh) | (ra << (5'd16 - {1'b0, sh}));
-			ALU_NOT:   alu_y = ~ra;
-			ALU_SWAP:  alu_y = {ra[7:0], ra[15:8]};
-			ALU_BREV:  for (k = 0; k < 16; k = k + 1) alu_y[k] = ra[15 - k];
-			ALU_PAR:   alu_y = {15'd0, ^ra};
-			ALU_BREVB: for (k = 0; k < 16; k = k + 1) alu_y[k] = ra[(k & 8) | (7 - (k & 7))];
-			default:   alu_y = 16'd0;
-		endcase
-	end
-	wire alu_wr = ir[3:0] <= ALU_BREVB;
-
-	// ------------------------------------------------------------------ branches
-	wire [15:0] cmp_b = o_bri ? {8'd0, ir[16:9]} : rb;
-	wire [15:0] dec   = ra - 16'd1;
-	reg         cond;
-	always @(*) begin
-		if (o_brbit)     cond = ra[ir[16:13]] == ir[21];
-		else if (o_djnz) cond = dec != 16'd0;
-		else case (ir[22:21])
-			COND_EQ: cond = ra == cmp_b;
-			COND_NE: cond = ra != cmp_b;
-			COND_LT: cond = ra <  cmp_b;
-			default: cond = ra >= cmp_b;
-		endcase
-	end
+	// ------------------------------------------------------------------ ALU and branch decision
+	wire [15:0] alu_y, dec;
+	wire        alu_wr, cond;
+	alu u_alu (.op(ir[3:0]), .a(ra), .b(o_alui ? {{5{ir[14]}}, ir[14:4]} : rb), .y(alu_y), .wr(alu_wr));
+	branch_unit u_br (.ir(ir), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .ra(ra), .rb(rb),
+		.cond(cond), .dec(dec));
+	wire take = o_jmp || o_call || (o_bform && cond);
 
 	// ------------------------------------------------------------------ pins as programs read them
 	wire [1:0]  grp = ir[1:0];
 	wire [7:0]  gpins = grp == G_UIO ? pins_in[7:0] : grp == G_UO ? pins_in[15:8]
 	                  : grp == G_UI  ? pins_in[23:16] : 8'd0;
 
-	// ------------------------------------------------------------------ stalls
+	// ------------------------------------------------------------------ execute and stalls
 	// exec: an instruction is in execute and the core runs. finish: it completes this cycle.
 	// Not in the resume cycle: that cycle only refetches the instruction (found by formal/core.sby:
 	// without !resume, the instruction completed in the resume cycle and again after the refetch)
+	reg         ld2;        // second cycle of a LOAD
+	reg  [3:0]  ld_rd;
+	reg         ld_w, ld_hi;
+	reg         ss_done;    // side-set of the instruction in execute already applied (stalling instr)
 	wire exec = valid_e && run && !ld2 && !resume;
 
-	// DELAY N (field = N - 1): counts down from the field; finishes when the count reaches 0
-	reg         d_active;
-	reg  [15:0] d_cnt;
-	wire [15:0] d_now   = d_active ? d_cnt : ir[15:0];
-	wire        d_stall = o_delay && d_now != 16'd0;
-
-	// WAIT: pins of group G & mask == pattern & mask, or (timeout) Rt periods of the RATE clock
-	wire [7:0]  w_pat  = o_waiti ? ir[18:11] : ra[7:0];
-	wire [7:0]  w_mask = o_waiti ? ir[10:3]  : rb[7:0];
-	wire        w_to   = ir[2];
-	reg         w_active;
-	reg  [15:0] w_cnt, w_pre;
-	wire        w_match   = (gpins & w_mask) == (w_pat & w_mask);
-	wire [15:0] w_now     = w_active ? w_cnt : rc;
-	wire        w_expired = w_to && w_now == 16'd0;
-	wire        w_stall   = o_wt && !w_match && !w_expired;
-	wire [15:0] w_left    = (w_match && w_now == 16'd0) ? 16'd1 : w_now;
-	wire [15:0] rate_m1;
-	wire [15:0] w_pre_now = w_active ? w_pre : 16'd0;
-
-	// Serial unit
-	wire        s_stall, s_busy;
-	wire [15:0] s_rx;
+	wire        d_stall, w_stall, w_to, s_stall, s_busy;
+	wire [15:0] w_left, rate_m1, s_rx;
+	stall_unit u_stall (
+		.clk(clk), .rst_n(rst_n), .restart(restart), .exec(exec), .ir(ir),
+		.o_delay(o_delay), .o_wt(o_wt), .o_waiti(o_waiti), .gpins(gpins), .ra(ra), .rb(rb), .rc(rc),
+		.rate_m1(rate_m1), .d_stall(d_stall), .w_stall(w_stall), .w_to(w_to), .w_left(w_left)
+	);
 
 	wire mb_stall = (o_send && mbox_send_stall) || (o_recv && mbox_recv_stall);
-	wire ld1      = o_load;                      // first cycle of a LOAD: issue the read, hold
-	wire stalled  = d_stall || w_stall || s_stall || mb_stall || ld1;
+	wire stalled  = d_stall || w_stall || s_stall || mb_stall || o_load;   // a LOAD always holds once
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
 
-	always @(posedge clk or negedge rst_n) begin
-		if (!rst_n) begin
-			d_active <= 1'b0; d_cnt <= 16'd0;
-			w_active <= 1'b0; w_cnt <= 16'd0; w_pre <= 16'd0;
-		end else if (restart) begin
-			d_active <= 1'b0;
-			w_active <= 1'b0;
-		end else if (exec) begin
-			if (o_delay && d_stall) begin d_active <= 1'b1; d_cnt <= d_now - 16'd1; end
-			else d_active <= 1'b0;
-			if (w_stall && w_to) begin
-				w_active <= 1'b1;
-				if (w_pre_now == rate_m1) begin w_pre <= 16'd0; w_cnt <= w_now - 16'd1; end
-				else begin w_pre <= w_pre_now + 16'd1; w_cnt <= w_now; end
-			end else w_active <= 1'b0;
-		end
-	end
+	// ------------------------------------------------------------------ program counter
+	program_counter u_pc (
+		.clk(clk), .rst_n(rst_n), .halted(halted), .restart(restart), .instr(instr),
+		.finish(finish), .ld2(ld2), .o_ctl(o_ctl), .o_call(o_call), .o_ret(o_ret), .take(take),
+		.fetch_addr(fetch_addr), .ir(ir), .valid_e(valid_e), .pc_e(pc_e), .run(run), .resume(resume),
+		.redirect(redirect), .advance(advance), .depth(stack_depth)
+	);
 
-	// ------------------------------------------------------------------ LOAD (first cycle) and its address
+	// ------------------------------------------------------------------ LOAD (2 cycles) and side-set state
 	wire        finish_ld1 = exec && o_load;              // LOAD's first cycle: the read is issued
 	wire [10:0] ld_addr    = {1'b0, ir[14:5]} + ra[10:0];   // base 0-1023 + index, mod the memory size
-
-	// ------------------------------------------------------------------ control flow
-	wire        take   = o_jmp || o_call || (o_bform && cond);
-	wire [8:0]  pc_inc = pc_e + 9'd1;
-	wire [8:0]  target = o_ret ? ret0 : take ? ir[8:0] : pc_inc;
-	wire        redirect = finish && o_ctl;
-	wire [8:0]  resume_addr = valid_e ? pc_e : fa;
-	wire        advance = run && !resume && (ld2 || !valid_e || (finish && !o_ctl));
-
-	assign fetch_addr = restart  ? 9'd0
-	                  : resume   ? resume_addr
-	                  : redirect ? target
-	                  : advance  ? (dv ? fa + 9'd1 : fa)
-	                  :            fa;
-
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
-			fa <= 9'd0; dv <= 1'b0; ir <= 32'd0; valid_e <= 1'b0; pc_e <= 9'd0;
-			halted_q <= 1'b1; ld2 <= 1'b0; ld_rd <= 4'd0; ld_w <= 1'b0; ld_hi <= 1'b0; ss_done <= 1'b0;
-			ret0 <= 9'd0; ret1 <= 9'd0; ret2 <= 9'd0; ret3 <= 9'd0; depth <= 3'd0;
+			ld2 <= 1'b0; ld_rd <= 4'd0; ld_w <= 1'b0; ld_hi <= 1'b0; ss_done <= 1'b0;
 		end else begin
-			halted_q <= halted;
 			// A LOAD's second cycle runs even if the core is halted or restarted meanwhile
 			ld2 <= finish_ld1;
 			if (finish_ld1) begin ld_rd <= f_rd; ld_w <= ir[3]; ld_hi <= ld_addr[0]; end
-			if (restart) begin
-				fa <= 9'd0; dv <= 1'b1; pc_e <= 9'd0; valid_e <= 1'b0; ss_done <= 1'b0;
-				ret0 <= 9'd0; ret1 <= 9'd0; ret2 <= 9'd0; ret3 <= 9'd0; depth <= 3'd0;
-			end else if (resume) begin
-				fa <= resume_addr; dv <= 1'b1; valid_e <= 1'b0; ss_done <= 1'b0;
-			end else if (!run) begin
-				// Halted in a LOAD's second cycle: the LOAD is done, so a resume must not repeat it.
-				// fa already holds the next address (dv = 1), which is where resume_addr then points.
-				if (ld2) valid_e <= 1'b0;
-			end else begin
-				if (first && stalled) ss_done <= 1'b1;
-				if (redirect) begin
-					fa <= target; dv <= 1'b1; valid_e <= 1'b0; ss_done <= 1'b0;
-					if (o_call) begin
-						ret3 <= ret2; ret2 <= ret1; ret1 <= ret0; ret0 <= pc_inc;
-						if (depth != 3'd4) depth <= depth + 3'd1;
-					end else if (o_ret) begin
-						ret0 <= ret1; ret1 <= ret2; ret2 <= ret3; ret3 <= 9'd0;
-						if (depth != 3'd0) depth <= depth - 3'd1;
-					end
-				end else if (advance) begin
-					ir <= instr; pc_e <= fa; valid_e <= dv; fa <= dv ? fa + 9'd1 : fa; dv <= 1'b1;
-					ss_done <= 1'b0;
-				end
-			end
+			if (restart || resume || redirect || advance) ss_done <= 1'b0;
+			else if (run && first && stalled)             ss_done <= 1'b1;
 		end
 	end
-	assign stack_depth = depth;
 
 	// ------------------------------------------------------------------ data memory
 	assign dm_rd    = finish_ld1;
@@ -341,10 +224,7 @@ module core #(
 		.alt_sel(alt_sel), .alt_out(alt_out)
 	);
 
-	// ------------------------------------------------------------------ register write
-	reg        wr_en;
-	reg [3:0]  wr_a;
-	reg [15:0] wr_d;
+	// ------------------------------------------------------------------ register write (one port)
 	always @(*) begin
 		wr_en = 1'b0; wr_a = f_rd; wr_d = alu_y;
 		if (ld2) begin
@@ -364,13 +244,6 @@ module core #(
 			else if (o_mbox)          begin wr_en = 1'b1; wr_d = {8'd0, ir[0] ? mbox_out_map : mbox_in_map}; end
 			else if (o_pinown)        begin wr_en = 1'b1; wr_d = {8'd0, own_held}; end
 		end
-	end
-	// Registers reset to 0 with the chip (not on RESTART, which keeps them, as v2)
-	integer ri;
-	always @(posedge clk or negedge rst_n) begin
-		if (!rst_n) begin
-			for (ri = 0; ri < 16; ri = ri + 1) rf[ri] <= 16'd0;
-		end else if (wr_en && wr_a != 4'd0) rf[wr_a] <= wr_d;
 	end
 
 `ifdef FORMAL
