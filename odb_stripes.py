@@ -342,7 +342,11 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
 
     # ---- IHP SRAM: which of the macro's Metal4 power columns carry a tile stripe.
     # Decided for both nets at once, from the pdngen grid, before anything moves.
-    pair_gap = int(6.5 * dbu)       # a VPWR/VGND pair sits on adjacent columns, 5.62 um apart
+    # A VPWR/VGND pair sits on adjacent columns: 5.62 um apart on the 1P macros, 8.84 um on the 2P
+    # macros (FlexPIO). With the 1P-only limit of 6.5 um no 2P pair ever counted as complete, so the
+    # step kept adding partner stripes (123 extra full-height Metal4 stripes through the logic in the
+    # v3 step-0 run, which then failed detailed routing with 5000+ shorts).
+    pair_gap = int(9.5 * dbu)
     band_margin = int(8.0 * dbu)    # a VSS column this close to the band's VDD columns belongs to the band
     pin_margin = int(0.5 * dbu)
 

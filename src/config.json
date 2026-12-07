@@ -88,7 +88,8 @@
     "u_dmem.g_1k.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "//every_other": "Off: the extra array pairs run full height through the logic and cost routing on the only upper vertical layer (Metal4).",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "//pdn_violations": "pdngen checks the macros' power before ExtendPowerStripes connects them; LVS and the IR-drop report are the check.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "//illegal_overlap": "Magic extracts the macros from their LEF abstracts: stripes over their Metal4 obstruction show as overlaps.",

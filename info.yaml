@@ -19,6 +19,12 @@ project:
   source_files:
     - "project.v"
     - "core.v"
+    - "decoder.v"
+    - "regfile.v"
+    - "alu.v"
+    - "branch_unit.v"
+    - "stall_unit.v"
+    - "program_counter.v"
     - "serial_unit.v"
     - "pins.v"
     - "imem.v"

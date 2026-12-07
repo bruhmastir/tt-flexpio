@@ -13,7 +13,7 @@ prove: abc bmc3
 cover: smtbmc z3
 
 [script]
-read -formal -DSYNTHESIS -I. serial_unit.v core.v
+read -formal -DSYNTHESIS -I. serial_unit.v decoder.v regfile.v alu.v branch_unit.v stall_unit.v program_counter.v core.v
 read -formal -I. core_fv.sv
 prep -top core_fv
 setundef -zero
@@ -22,4 +22,10 @@ setundef -zero
 ../src/flexpio_isa.vh
 ../src/serial_unit.v
 ../src/core.v
+../src/decoder.v
+../src/regfile.v
+../src/alu.v
+../src/branch_unit.v
+../src/stall_unit.v
+../src/program_counter.v
 core_fv.sv
