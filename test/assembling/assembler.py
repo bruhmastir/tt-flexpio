@@ -26,7 +26,8 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     IN_S   Rd, pin, bits [, MSB|LSB] [, CLK [n]] [, CPOL] [, CPHA]
     OUT_S  Rs, pin, bits [, ...same flags]
            pin numbers 0-7 uio, 8-15 uo, 16-23 ui (or UIO3, UO1, UI4); bits 1..16.
-           CLK n drives the clock on pin n; plain CLK (the v2 form) means pin - 1.
+           CLK n drives the clock on pin n; plain CLK (the v2 form) means pin + 1 for OUT_S and
+           pin - 1 for IN_S, so OUT_S on p and IN_S on p + 2 share one clock pin.
     RATE   Rn | n                        serial bit period N clocks (1..65536)
   Stalls, memory, messages:
     WAIT   Rpat, G, Rmask [, Rt]         stall until (pins & mask) == (pat & mask), or Rt RATE periods
@@ -122,8 +123,9 @@ def _split(line):
     return op, toks
 
 
-def assemble(text):
-    """Assemble source text; returns a list of 32-bit words. Raises AsmError with the line number."""
+def assemble(text, symbols_out=None):
+    """Assemble source text; returns a list of 32-bit words. Raises AsmError with the line number.
+    If symbols_out is a dict, it receives every label and .equ (upper-case names)."""
     # ---- pass 1: labels, .equ, word count ----
     lines = []
     symbols = {}
@@ -179,6 +181,8 @@ def assemble(text):
 
     if addr > MEM_WORDS:
         raise AsmError(f"program is {addr} words; the instruction memory holds {MEM_WORDS}")
+    if symbols_out is not None:
+        symbols_out.update(symbols)
 
     # ---- pass 2: encode ----
     words = []
@@ -331,10 +335,10 @@ def _encode(no, op, args, symbols):
                 if i + 1 < len(rest) and rest[i + 1].upper() not in ("MSB", "LSB", "CLK", "CPOL", "CPHA"):
                     cpin = pin(rest[i + 1])
                     i += 1
-                else:
-                    if dpin == 0:
-                        err("CLK without a pin means pin - 1 (v2); the data pin is 0")
-                    cpin = dpin - 1
+                else:                                       # v2 form: OUT_S clocks pin + 1, IN_S pin - 1
+                    cpin = dpin + 1 if op == "OUT_S" else dpin - 1
+                    if not 0 <= cpin <= 23:
+                        err(f"CLK without a pin means pin {'+' if op == 'OUT_S' else '-'} 1 (v2): no such pin")
             elif f == "CPOL":
                 flags |= 1 << ISA["SF_CPOL"]
             elif f == "CPHA":

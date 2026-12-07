@@ -13,7 +13,7 @@ import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, Timer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "assembling"))
@@ -33,6 +33,19 @@ class Host:
 
     def _drive(self):
         self.dut.ui_in.value = self.ui
+
+    # Pad helpers (same names as the v2 tests' Host, so their device models port unchanged)
+    uio = 0
+
+    def pad_bit(self, pin):
+        return pad(self.dut, pin)
+
+    def set_uio(self, v):
+        self.uio = v & 0xFF
+        self.dut.uio_in.value = self.uio
+
+    def set_uio_bit(self, pin, v):
+        self.set_uio((self.uio & ~(1 << pin)) | ((v & 1) << pin))
 
     def set_ui(self, v):
         self.ui = (self.ui & 0xE0) | (v & 0x1F)
@@ -565,6 +578,14 @@ def assemble_file(name):
         return assemble(f.read())
 
 
+def label_addr(name, label):
+    """Word address of a label in an example program (the words assembled before it)."""
+    sym = {}
+    with open(os.path.join(ASM_DIR, name)) as f:
+        assemble(f.read(), sym)
+    return sym[label.upper()]
+
+
 def pad(dut, pin):
     """uio pin as the outside sees it: '0', '1' or 'z'."""
     if not (int(dut.uio_oe.value) >> pin) & 1:
@@ -661,3 +682,208 @@ async def test_uart_tx_host_data(dut):
     assert bytes(f[2] for f in frames) == b"".join(got)
     assert all(f[1] == "0" and f[3] == "1" for f in frames)
     assert worst_edge(tx, frames) <= 0.02
+
+
+# SPI and I2C device models: ported unchanged from the v2 tests (legacy_v2_test.py)
+SPI_REPLY = [0xC2, 0x28]
+
+
+async def spi_slave(h, reply, log, stop):
+    """3-wire SPI mode 0 slave. SIO = slave's bit while it drives, else chip pin 0 (z reads as 1).
+    SIO is fed back to the chip on pin 2. Logs the command, rising-edge count, contention count."""
+    cmd, rises, contention, prev_sck, prev_cs = 0, 0, 0, "0", "1"
+    out_bits = [(b >> (7 - k)) & 1 for b in reply for k in range(8)]
+    driving, nxt, my_bit = False, 0, 1
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, chip = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
+        if cs == "1":
+            if prev_cs == "0":
+                log["cs_rises"] = log.get("cs_rises", 0) + 1
+            driving = False
+        else:
+            if driving and chip != "z":
+                contention += 1
+            if prev_sck == "0" and sck == "1":
+                rises += 1
+                if rises <= 8:
+                    cmd = (cmd << 1) | (1 if chip == "1" else 0)
+            if prev_sck == "1" and sck == "0" and rises >= 8 and nxt < len(out_bits):
+                driving, my_bit = True, out_bits[nxt]
+                nxt += 1
+        sio = my_bit if driving else (0 if chip == "0" else 1)
+        h.set_uio_bit(2, sio)
+        prev_sck, prev_cs = sck, cs
+    log.update(cmd=cmd, rises=rises, contention=contention)
+
+
+def pads(dut):
+    return "".join(pad(dut, p) for p in range(7, -1, -1))
+
+
+async def run_to_end(h, core, prog, max_polls=400):
+    await h.run(1 << core)
+    return await wait_pc(h, core, len(prog) - 1, max_polls)
+
+
+@cocotb.test()
+async def test_spi_read(dut):
+    h = await setup(dut)
+    prog = await h.load(0, assemble_file("spi_read.asm"))
+    log, stop = {}, [False]
+    slave = cocotb.start_soon(spi_slave(h, SPI_REPLY, log, stop))
+    p = await run_to_end(h, 0, prog)
+    await ClockCycles(dut.clk, 10)
+    stop[0] = True
+    await slave
+    assert log["cmd"] == 0x9F and log["rises"] == 24 and log["contention"] == 1
+    assert log.get("cs_rises", 0) == 1
+    assert pads(dut) == "zzzz1z00"
+    assert p["regs"][2:4] == SPI_REPLY
+
+
+async def spi4_slave(h, reply, log, stop):
+    cmd, rises, miso_driven, prev_sck, prev_cs, other_clk = 0, 0, 0, "0", "1", 0
+    out_bits = [(b >> (7 - k)) & 1 for b in reply for k in range(8)]
+    nxt = 0
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        sck, cs, mosi = h.pad_bit(1), h.pad_bit(3), h.pad_bit(0)
+        if h.pad_bit(2) != "z":
+            miso_driven += 1
+        if h.pad_bit(3) == "0" and any(h.pad_bit(p) not in ("0", "z") for p in (4, 5, 6, 7)):
+            other_clk += 1
+        if cs == "1" and prev_cs == "0":
+            log["cs_rises"] = log.get("cs_rises", 0) + 1
+        if cs == "0":
+            if prev_sck == "0" and sck == "1":
+                rises += 1
+                if rises <= 8:
+                    cmd = (cmd << 1) | (1 if mosi == "1" else 0)
+            if prev_sck == "1" and sck == "0" and rises >= 8 and nxt < len(out_bits):
+                h.set_uio_bit(2, out_bits[nxt])
+                nxt += 1
+        prev_sck, prev_cs = sck, cs
+    log.update(cmd=cmd, rises=rises, miso_driven=miso_driven, other_clk=other_clk)
+
+
+@cocotb.test()
+async def test_spi_4wire(dut):
+    h = await setup(dut)
+    prog = await h.load(0, assemble_file("spi_4wire.asm"))
+    log, stop = {}, [False]
+    slave = cocotb.start_soon(spi4_slave(h, SPI_REPLY, log, stop))
+    p = await run_to_end(h, 0, prog)
+    await ClockCycles(dut.clk, 10)
+    stop[0] = True
+    await slave
+    assert log["cmd"] == 0x9F and log["rises"] == 24
+    assert log["miso_driven"] == 0 and log["other_clk"] == 0 and log.get("cs_rises", 0) == 1
+    assert pads(dut) == "zzzz1z00"
+    assert p["regs"][2:4] == SPI_REPLY
+
+
+I2C_ADDR = 0x50
+I2C_STRETCH = 300
+
+
+async def i2c_bus(h, log, stop, stored=0x00):
+    dut = h.dut
+    s = dict(state="idle", cnt=0, byte=0, nxt=None, sda_low=False, scl_hold=0, stretched=False)
+    prev_sda = prev_scl = 1
+    t = 0
+    t_scl = 0
+    while not stop[0]:
+        await ClockCycles(dut.clk, 1)
+        await Timer(1, unit="ns")
+        t += 1
+        oe, out = int(dut.uio_oe.value), int(dut.uio_out.value)
+        chip_low = lambda p: (oe >> p) & 1 and not (out >> p) & 1
+        for p in (0, 1):
+            if (oe >> p) & 1 and (out >> p) & 1:
+                log["drove_high"] += 1
+        if s["scl_hold"] > 0:
+            s["scl_hold"] -= 1
+        sda = 0 if chip_low(0) or s["sda_low"] else 1
+        scl = 0 if chip_low(1) or s["scl_hold"] > 0 else 1
+        h.set_uio((h.uio & ~0x03) | (scl << 1) | sda)
+        if scl == 1 and prev_scl == 1 and sda != prev_sda:
+            if sda == 0:
+                log["starts"] += 1
+                s.update(state="addr", cnt=0, byte=0, sda_low=False)
+            else:
+                log["stops"] += 1
+                s.update(state="idle", sda_low=False)
+        elif scl != prev_scl:
+            width = t - t_scl
+            if t_scl and log["starts"]:
+                log["high" if prev_scl else "low"].append(width)
+            t_scl = t
+            if scl == 1:
+                if s["state"] in ("addr", "write"):
+                    s["byte"] = (s["byte"] << 1) | sda
+                    s["cnt"] += 1
+                elif s["state"] == "master_ack":
+                    log["master_nack"] = sda
+                    s["state"] = "wait_stop"
+            else:
+                st = s["state"]
+                if st in ("addr", "write") and s["cnt"] == 8:
+                    b = s["byte"]
+                    if st == "addr":
+                        log["addr"].append(b)
+                        if b >> 1 != I2C_ADDR:
+                            s["state"] = "idle"
+                        else:
+                            s["nxt"] = "read" if b & 1 else "write"
+                    else:
+                        log["written"].append(b)
+                        stored = b
+                        s["nxt"] = "write"
+                    if s["state"] != "idle":
+                        s.update(state="ack", sda_low=True)
+                elif st == "ack":
+                    s["sda_low"] = False
+                    if not s["stretched"]:
+                        s.update(stretched=True, scl_hold=I2C_STRETCH)
+                    if s["nxt"] == "read":
+                        s.update(state="read", cnt=0, sda_low=not (stored >> 7) & 1)
+                    else:
+                        s.update(state="write", cnt=0, byte=0)
+                elif st == "read":
+                    s["cnt"] += 1
+                    if s["cnt"] < 8:
+                        s["sda_low"] = not (stored >> (7 - s["cnt"])) & 1
+                    else:
+                        s.update(state="master_ack", sda_low=False)
+        if scl == 1 and prev_scl == 1 and sda != prev_sda and s["state"] not in ("addr", "idle", "wait_stop"):
+            log["sda_glitch"] += 1
+        prev_sda, prev_scl = sda, scl
+    log["stored"] = stored
+
+
+@cocotb.test()
+async def test_i2c(dut):
+    h = await setup(dut)
+    prog = await h.load(0, assemble_file("i2c_rw.asm"))
+    h.set_uio(0x03)
+    log = dict(drove_high=0, starts=0, stops=0, addr=[], written=[], high=[], low=[],
+               sda_glitch=0, master_nack=None)
+    stop = [False]
+    bus = cocotb.start_soon(i2c_bus(h, log, stop))
+    await h.run(1)
+    for _ in range(400):
+        if log["stops"] == 2:
+            break
+        await ClockCycles(dut.clk, 100)
+    await ClockCycles(dut.clk, 200)
+    stop[0] = True
+    await bus
+    p = await wait_pc(h, 0, label_addr("i2c_rw.asm", "park"))
+    assert log["starts"] == 2 and log["addr"][:2] == [0xA0, 0xA1] and log["written"][:1] == [0x3C]
+    assert log["master_nack"] == 1 and log["drove_high"] <= 16 and log["sda_glitch"] == 0
+    lows = [w for w in log["low"] if w < I2C_STRETCH]
+    assert min(lows) >= 78 and min(log["high"]) >= 36 and max(log["low"]) >= I2C_STRETCH
+    assert p["regs"][1] == 0x3C and p["regs"][6] == 0
