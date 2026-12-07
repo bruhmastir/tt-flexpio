@@ -1,5 +1,7 @@
 # How step 6b parts 5-7 work (for the write-up)
 
+> **v2 only.** Everything on this page (the HALT pin, halt modes, nibble loading, the pin loader and the debug-view select) belongs to v2 and is replaced in v3 by the SPI host port (`HALT`/`RUN`/`RESTART` per core mask, `WRITE_IMEM`, `PEEK`; see `design-notes.md`, "v3"). It stays here as the record of how the v2 fallback works.
+
 Written by Claude on 2026-12-04, while you had exams. These parts were built by Claude, so this note explains how they work, why they were built this way, and which signal in `src/project.v` does what. Waveforms are shown in clock cycles. "sync1" and "sync2" are the two synchroniser flops on `ui_in`.
 
 ---

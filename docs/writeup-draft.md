@@ -2,13 +2,13 @@
 
 > Draft written by Claude from the design notes, for the user to rewrite in their own words.
 > Sections marked **[you]** need your own experience or opinion; nobody else can write them.
-> Updated 2026-12-06 for v2 (two cores, shared SRAM, `LOAD`). Numbers are from the GDS run on commit `934e5be`; update them after the final run.
+> Updated 2026-12-07 to follow the v3 spec (32-bit ISA, host port, per-core instruction SRAM, shared data memory). **v3 is not built yet**: sections 2 and 3 describe the v3 target, while the verification and physical-design numbers are still v2's (GDS run on `2953161`). Update them after the final v3 run. If v2 is submitted instead (checkpoint 2027-01-04), use the v2 version of this draft on the `dual-core` branch.
 
 ## 1. The idea
 
 Most protocol chips hard-wire one protocol. FlexPIO hard-wires **timing and pins** instead, and leaves the protocol to software.
 It is a small processor with two cores whose only job is to move pins at exact clock cycles. A short program decides whether the chip is a UART,
-an SPI master, an I2C master, a USB transmitter, an infrared decoder, or something nobody has thought of yet, and the host can swap programs after fabrication in a few milliseconds, even reloading one core while the other keeps running.
+an SPI master, an I2C master or target, a USB transmitter, an infrared decoder, or something nobody has thought of yet. The host loads programs and data through an SPI host port after fabrication, while the cores run: a core's protocol can be swapped without stopping the other core, and a payload can be handed to a running program without reloading anything.
 
 The judging puts flexibility first, so the design question was not "how do I build a good UART" but
 "what is the smallest set of instructions that makes every protocol easy?"
@@ -17,22 +17,24 @@ The judging puts flexibility first, so the design question was not "how do I bui
 
 ## 2. Architecture
 
-- **Two cores, 60 MHz**, sharing one 512 x 16 dual-port SRAM (one port per core, so neither core ever takes a cycle from the other). Each core starts in its own 256-word page.
-  - 16-bit instructions, 5-bit opcode.
-  - Per core: 8 x 8-bit registers, ALU (`ADD SUB AND OR XOR NOT SHR ROR SWAP`), 4-deep return stack, serial unit.
+- **Two cores, 60 MHz.** Each core has its own 512 x 32 dual-port SRAM for instructions: port A fetches, port B takes writes from the host and from `CSTORE` without ever costing a fetch.
+  - 32-bit instructions: 6-bit opcode, 3 side-set bits, 23 operand bits.
+  - Per core: 16 x 8-bit registers (`R0` reads 0), ALU (`ADD SUB AND OR XOR`, shifts and rotates by 0-7, `NOT SWAP BREV PAR`, register or immediate operand), 4-deep return stack, serial unit.
 - **Cycle-exact timing:**
-  - One instruction per clock. Every jump-type instruction takes exactly 2 clocks, **taken or not**, so timing never depends on data. Both sides of a branch cost the same, and a program can count its timing exactly; the example comments do.
-  - `DELAY` (1-2048 cycles) and `WAIT` (stall until the pins match a pattern, optionally giving up after a number of bit periods, so a missing device can't hang a program).
+  - One instruction per clock. Every jump-type instruction takes exactly 2 clocks, **taken or not**, so timing never depends on data. Both sides of a branch cost the same, and a program can count its timing exactly.
+  - Branches carry a 9-bit target: `BR` (register or immediate compare), `BRBIT`, `DJNZ`. In v2 a conditional jump needed an `LDI` of the target and a register.
+  - `DELAY` (1-65536 cycles) and `WAIT` (stall until the pins match a register or immediate pattern, optionally giving up after a number of bit periods).
   - Pipeline: the SRAM registers the fetch address, an instruction register holds the word and its decoded control flags, then execute. There is no branch prediction, because it would make timing depend on history.
-- **Memory as code and data:** `STORE` writes a word (a program can patch code or log results for the host), and `LOAD` reads a byte back into a register (optionally stepping the address), so tables and payloads can live in memory. Both take 3 clocks.
+- **Side-set:** every instruction can also set 2 consecutive pins in the same cycle (SPI SCK + CS, I2C SCL + SDA, USB D+/D-, SWD SWCLK + SWDIO).
+- **Data memory:** 1024 bytes shared by both cores, one port each, so the cores never wait for each other. `LOAD`/`STORE` address `base + Ra`. Two writes to one word in a cycle are merged (different bytes) or won by core 0 (same byte); small write buffers make a read of a word the other core is writing return the right bytes. The host uses idle port cycles.
+- **Code as data:** `CSTORE` writes any four registers as an instruction word into either core's memory, so programs can build code and protocols can be hot-swapped.
 - **Mailboxes:** a 2-deep queue each way between the cores. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so two cores stay cycle-exact with each other.
-- **Pin driver:** each pin has its own level, direction and owner core.
-  - The mode field of `OUT_P`/`OUT_I` decides what the unselected pins do: hold, drive 0, or release.
-  - "Release" is what makes open-drain buses possible without special hardware.
-- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-8 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit).
-  - Options: LSB or MSB first, and an optional SPI mode-0 clock.
-  - It exists because bit-banging every bit costs several instructions. The serial unit runs up to 30 Mbit/s for transmit and 10 Mbit/s for receive.
-- **Loader and debug view:** the host loads programs through the pins and reads them back, either for all cores (bytes on `uio`) or one core alone (nibbles on `ui`) while the other runs. While a program runs, `uo_out` shows the PC, any register, the pins or a status byte of either core. This made the chip testable through its pins alone (section 4).
+- **Pins:** 20 pins for programs, in three 8-bit groups (`uio` bidirectional, `uo` outputs, `ui` inputs).
+  - `OUT_I` gives every selected pin its own immediate bit; the mode decides what the core's other pins do: hold, drive 0, or release. "Release" makes open-drain buses possible without special hardware.
+  - Every pin is free after reset or owned by one core. `PINOWN` claims free pins and frees the core's own; nothing moves automatically. Writes to pins a core does not own are skipped and set a sticky fault flag.
+- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-8 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit), LSB or MSB first, with an optional clock on any pin in SPI modes 0-3.
+- **Host port:** an SPI target on 4 pins replaces v2's pin loader and debug view. It loads both memories, writes config, halts, runs and restarts each core, and reads a core's PC and registers (`PEEK`) and the data memory. The host never stalls a core: where it shares a port with a core, the core wins, and reads report with wait bytes when the data is ready.
+- **Deferred, but encoded now:** `READ_IMEM`, host FIFOs, `STEP`, `IRQ`, `JMPR`, `BRQ`, data-memory write protection and a `DBG` view each have their opcode or command, config register and RTL hook reserved, so adding one later fills it in without re-encoding.
 
 ### Design decisions worth explaining
 
@@ -46,11 +48,17 @@ The judging puts flexibility first, so the design question was not "how do I bui
 | I2C, 1-Wire, SWD, PS/2, USB in firmware | Open-drain plus `WAIT` covers them; saves area and timing | Slower than dedicated hardware |
 | `IN_S` clocks the pin below the data pin, `OUT_S` the pin above | Gives standard 4-wire SPI (MOSI, SCK, MISO share one clock) | 3-wire SPI needs two pins tied together |
 | Start halted after reset | SRAM powers up random | Host must load before running, which it would anyway |
+| Host port on 4 fixed pins (v3) | Programs keep the other 20 pins, and the host can load and read while cores run | SCK limited to f_clk / 6, since no logic is clocked by SCK |
+| One instruction SRAM per core (v3) | Port B takes host and `CSTORE` writes without costing a fetch | Area: two macros instead of one shared one |
+| Pins free after reset, no automatic takeover (v3) | Halting a core to debug it never moves its pins; a running core never loses one | Programs claim pins with `PINOWN` (or the host assigns them) |
+| Write buffers in the data memory (v3) | A read during the other core's write to the same word must return defined bytes | Two entries per port and a formal proof |
 | Registered outputs and decode | The output-pin and memory-read paths failed at 60 MHz in early runs | One cycle of latency on pins and debug view |
 
-**[you]** A decision you changed your mind on, and why (for example flip-flop memory vs SRAM, the pipeline, or the return-stack depth).
+**[you]** A decision you changed your mind on, and why (for example flip-flop memory vs SRAM, the pipeline, or the 16-bit ISA that became 32-bit in v3).
 
 ## 3. Protocols shown
+
+> Word counts and programs are v2's. They are re-measured as the examples are ported (build step 6); expect the larger ones to shrink by about a third with immediate branches, side-set and `DJNZ`. Add the three v3-only demos: USB packets from the host through data memory, a hot-swap with `CSTORE`, an I2C target.
 
 | Protocol | Program | Words | Speed | What it shows |
 |---|---|---|---|---|
@@ -121,28 +129,31 @@ The cocotb tests run on the routed netlist (with the SRAM's behavioural model) i
 
 | | Value |
 |---|---|
-| Area | 8x4 tiles, 16.7 % placement utilisation |
-| Memory | one IHP 512 x 16 dual-port SRAM macro |
-| Standard cells | 7,913 |
+| Area | 8x4 tiles, 17.3 % placement utilisation (v2) |
+| Memory | one IHP 512 x 16 dual-port SRAM macro (v2). v3 plans two 512 x 32 and one 512 x 16, about 32 % of the die before halos |
+| Standard cells | 8,477 (v2) |
 | Clock | 60 MHz (16.7 ns) |
-| Worst setup slack | 3.92 ns at the slow corner (1.08 V, 125 °C) |
-| Worst hold slack | 0.03 ns at the fast corner, after hold repair |
-| Power | 5.0 mW (typical) |
+| Worst setup slack | 4.47 ns at the slow corner (1.08 V, 125 °C), v2 `2953161` |
+| Worst hold slack | 0.06 ns at the fast corner, after hold repair (v2) |
+| Power | 6.4 mW (v2) |
 | DRC / LVS | clean / match |
 
 The timing story is worth telling.
 - The first run met timing at 50 MHz but showed that paths ending at output pins would fail at 60 MHz (TT assumes 4 ns of external delay). Registering the outputs fixed that.
 - v1 kept its program in flip-flops (2,048 of its 2,293 flops). v2 moved to an SRAM macro: four times the memory for less area, but the macro's slow read output landed on the decode path.
-- An instruction register with registered decode flags took the SRAM output off the execute path; slack went from **[you: before]** to about 4 ns.
+- An instruction register with registered decode flags took the SRAM output off the execute path; slack went from −0.02 ns (first SRAM run, `eb2e806`) to +5.25 ns (`9497cf7`), and stayed between +3.9 and +5.3 ns as v2's later features were added.
 - Hold margin: raising the flow's hold margin padded a path that the setup-critical next-PC path also uses, so the margin was tuned by hand (design notes, step 9-10).
+- v3's riskiest part is physical: three SRAM macros in two rows, with power stripes extended around them, leaving a band about 270 µm tall for logic under the I/O pins. It is checked first (build step 0), together with an early timing run of the `LOAD` path.
 
 **[you]** What each fix bought, in your own words.
 
 ## 6. Limits and future work
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
 - USB is transmit only.
-- The SRAM has no reset, so the host must load a program after power-up. This is by design.
-- More cores: the pin owner, mailbox and page designs scale to 4 or 8 cores; the limit is SRAM ports.
+- The SRAMs have no reset, so the host must load a program after power-up. This is by design.
+- The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
+- More cores: the mailbox, pin owners, `CSTORE` and host commands already take a core number; the limit is area (one 512 x 32 SRAM per core).
+- Optional helpers in reserve opcodes: a CRC unit per core, and NRZI, bit stuffing and Manchester coding in the serial unit (Ethernet transmit).
 - Not yet tried on hardware.
 
 ## 7. Use of AI tools
