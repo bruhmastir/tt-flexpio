@@ -1,30 +1,36 @@
-# FlexPIO host for the Tiny Tapeout demo board (RP2350, MicroPython).
+# FlexPIO v3 host for the Tiny Tapeout demo board (RP2350, MicroPython).
 #
 # Copy this file and the .hex files you need to the board, then in the REPL:
 #     import flexpio_host as f
 #     fp = f.FlexPIO()
-#     fp.load_hex("uart_echo.hex"); fp.run()             # one core
-#     fp.demo_uart_bridge()                              # both cores
-#     fp.check_all()                                     # first thing on new silicon: no wiring
-#     fp.tour()                                          # every demo, one after another
+#     fp.check_all()                      # first thing on new silicon: ID, memories, self-test; no wiring
+#     fp.run_one("uart_echo")             # one example on core 0
+#     fp.uart_send("Hello")               # uart_tx_host.hex: text from the host, no reload
+#     fp.tour()                           # every demo, one after another
 #
-# Everything board-specific is in the Board class below; it follows the Tiny Tapeout MicroPython
-# SDK (ttboard). If your SDK version names things differently, change only that class.
-# The protocol itself is the one the cocotb tests use (test/test.py, class Host): see docs/info.md.
+# The chip is driven through its SPI host port (docs/design-notes.md, v3 "Host port"):
+#     ui[7] CS_N, ui[6] SCK, ui[5] SDI (host to chip), uo[7] SDO (chip to host)
+# ui[4:0] stay free for the cores. This script bit-bangs SPI mode 0 through the ttboard SDK's
+# ui_in / uo_out, which is slow (tens of kHz) but needs nothing board-specific. Everything
+# board-specific is in the Board class; if your SDK version names things differently, change only it.
+# The same commands are used by the cocotb tests (test/test.py, class Host).
 
 import time
 
 PROJECT = "tt_um_bruhmastir_flexpio"
 CLOCK_HZ = 60_000_000
 
-# test/assembling/selftest.asm (test_host_script checks these are its words): R1-R7 below
-SELFTEST = [0x815A, 0x820F, 0xA328, 0x9428, 0x9D21, 0x9E23, 0x870B, 0xC009, 0xD008, 0x17E1, 0xC800, 0xC33C]
-SELFTEST_REGS = {1: 0x5A, 2: 0x0F, 3: 0x69, 4: 0x55, 5: 0x2D, 6: 0xA5, 7: 0xC3}
+# test/assembling/selftest.asm, run on each core by check_all (test_host_script checks these words)
+SELFTEST = [0x80081234, 0x80100F0F, 0x88189000, 0x88209004, 0x8C288016, 0x8830800A, 0xC400000E,
+            0x80400005, 0x80480000, 0x8C4C8030, 0xDC100009, 0xD822400D, 0x8048DEAD, 0xC000000D,
+            0x54087FC8, 0x50387FE0, 0xC8000000]
+SELFTEST_REGS = {1: 0x1234, 2: 0x0F0F, 3: 0x2143, 4: 0x1D3B, 5: 0x091A, 6: 0x3412, 7: 0x0012, 8: 0, 9: 0x000F}
+SELFTEST_PARK = 13
 
-# Every example program, for check_all (load with readback) and tour
-ALL_HEX = ["test_program", "uart_echo", "uart_full_duplex_rx", "uart_full_duplex_tx", "uart_upper_tx",
-           "spi_4wire", "spi_read", "spi_modes", "i2c_rw", "ps2_rx", "swd_read", "usb_ls_tx",
-           "usb_ls_packet", "ws2812", "onewire_rom", "ds18b20_temp", "nec_ir"]
+# Every example program (check_all loads each one and reads nothing back: READ_IMEM is deferred)
+ALL_HEX = ["test_program", "uart_echo", "uart_tx_host", "uart_full_duplex_rx", "uart_full_duplex_tx",
+           "uart_upper_tx", "spi_4wire", "spi_read", "spi_modes", "i2c_rw", "ps2_rx", "swd_read",
+           "usb_ls_tx", "usb_ls_packet", "ws2812", "onewire_rom", "ds18b20_temp", "nec_ir", "selftest"]
 
 
 def crc8_maxim(data):
@@ -41,25 +47,26 @@ def crc8_maxim(data):
 
 
 def ds18b20_celsius(scratch):
-    """The 9 scratchpad bytes ds18b20_temp.asm stores: temperature in degrees C, or None if the
-    CRC is wrong (a bad read or no device)."""
+    """Temperature in degrees C from the 9 scratchpad bytes, or None if the CRC is wrong."""
     if crc8_maxim(scratch[:8]) != scratch[8]:
         return None
-    t = scratch[0] | (scratch[1] << 8)
-    return (t - 0x10000 if t & 0x8000 else t) / 16
+    raw = scratch[0] | (scratch[1] << 8)
+    if raw & 0x8000:
+        raw -= 0x10000
+    return raw / 16
 
 
 class Board:
-    """The 3 pin groups of the project, through the ttboard SDK."""
+    """The project's pins through the ttboard SDK."""
 
     def __init__(self):
         from ttboard.demoboard import DemoBoard
         from ttboard.mode import RPMode
         self.tt = DemoBoard.get()
-        self.tt.mode = RPMode.ASIC_RP_CONTROL     # the RP2350 drives ui_in and can drive uio
+        self.tt.mode = RPMode.ASIC_RP_CONTROL     # the RP2350 drives ui_in
         getattr(self.tt.shuttle, PROJECT).enable()
         self.tt.clock_project_PWM(CLOCK_HZ)
-        self.uio_drive(False)
+        self.tt.uio_oe_pico.value = 0x00          # never drive uio: it belongs to the cores
 
     def ui(self, v):
         self.tt.ui_in.value = v
@@ -67,196 +74,228 @@ class Board:
     def uo(self):
         return int(self.tt.uo_out.value)
 
-    def uio_drive(self, on):
-        """on: the RP2350 drives uio (loader bytes); off: the chip's GPIOs are free."""
-        self.tt.uio_oe_pico.value = 0xFF if on else 0x00
-
-    def uio(self, v):
-        self.tt.uio_in.value = v
-
 
 class FlexPIO:
-    # ui_in bits
-    HALT, STROBE, LOAD, CONFIG, RESUME = 0x80, 0x40, 0x20, 0x10, 0x08
+    CS, SCK, SDI = 0x80, 0x40, 0x20
 
     def __init__(self, board=None):
         self.b = board or Board()
-        self.v = 0
-        self.b.ui(0)
-        self.b.tt.reset_project(True)
-        time.sleep_ms(1)
-        self.b.tt.reset_project(False)
+        self.lines = self.CS          # CS_N high, SCK low; ui[4:0] = cores' inputs (set_inputs)
+        self.b.ui(self.lines)
 
-    def _ui(self, v):
-        self.v = v & 0xFF
-        self.b.ui(self.v)
-        time.sleep_us(2)                 # >= 5 clocks at 60 MHz; Python is slower anyway
+    # ---- SPI ----
+    def set_inputs(self, v):
+        """The cores' inputs ui[4:0]."""
+        self.lines = (self.lines & 0xE0) | (v & 0x1F)
+        self.b.ui(self.lines)
 
-    def _set(self, mask, on):
-        self._ui(self.v | mask if on else self.v & ~mask)
+    def _byte(self, v):
+        r = 0
+        for i in range(7, -1, -1):
+            self.lines = (self.lines & ~(self.SDI | self.SCK)) | (self.SDI if (v >> i) & 1 else 0)
+            self.b.ui(self.lines)
+            r = (r << 1) | (self.b.uo() >> 7)           # SDO is stable before the rising edge
+            self.lines |= self.SCK
+            self.b.ui(self.lines)
+        self.lines &= ~self.SCK
+        self.b.ui(self.lines)
+        return r
 
-    def _strobe(self):
-        self._ui(self.v ^ self.STROBE)
+    def xfer(self, out, n_in=0, marker=False, max_wait=64):
+        """One transaction. Returns (status byte, n_in bytes). marker: skip wait bytes to 0x01."""
+        self.lines &= ~self.CS
+        self.b.ui(self.lines)
+        status = None
+        for i, v in enumerate(out):
+            r = self._byte(v)
+            if i == 0:
+                status = r
+        if marker:
+            for _ in range(max_wait):
+                r = self._byte(0)
+                if r == 0x01:
+                    break
+                if r != 0x00:
+                    raise IOError("bad wait byte %02X" % r)
+            else:
+                raise IOError("no marker")
+        data = [self._byte(0) for _ in range(n_in)]
+        self.lines |= self.CS
+        self.b.ui(self.lines)
+        return status, data
 
-    # ---- halt, load, config ----
-    def halt(self, core=None):
-        """core=None halts every core (bytes on uio); core=n halts only core n (nibbles on ui[3:0])."""
-        self._ui(0)                                       # LOAD low, view bits clear
-        if core is None:
-            self._set(self.STROBE, 0)                     # halt mode 0 = all cores
-        else:
-            self._ui(self.STROBE | (core & 7))            # halt mode 1 + the core number
-        self._set(self.HALT, 1)
-        self.one_core = core is not None
-        self.b.uio_drive(not self.one_core)
+    # ---- commands ----
+    def id(self):
+        return self.xfer([0x9F], 4)[1]
 
-    def _send(self, byte):
-        if self.one_core:
-            for nib in (byte >> 4, byte & 0xF):
-                self._ui((self.v & 0xF0) | nib)
-                self._strobe()
-        else:
-            self.b.uio(byte)
-            self._strobe()
+    def status(self):
+        """bits 1:0 halted cores, bit 7 a sticky flag is set."""
+        return self.xfer([0x00])[0]
 
-    def _start(self, addr, config=0, page=0):
-        self._set(self.LOAD, 0)
-        self._ui((self.v & ~(self.CONFIG | 0x01)) | (self.CONFIG if config else 0) | (page & 1))
-        self._set(self.LOAD, 1)                           # CONFIG and the page latch here
-        self._send(addr)
-
-    def load(self, words, addr=0, page=0, verify=True):
-        self._start(addr, page=page)
+    def write_imem(self, core, addr, words):
+        b = [0x02, core, addr >> 8, addr & 0xFF]
         for w in words:
-            self._send(w >> 8)
-            self._send(w & 0xFF)
-        self._set(self.LOAD, 0)
-        if verify:
-            back = self.read(len(words))
-            bad = [i for i, (a, b) in enumerate(zip(words, back)) if a != b]
-            if bad:
-                raise RuntimeError(f"readback mismatch at words {bad[:8]}")
+            b += [(w >> 24) & 0xFF, (w >> 16) & 0xFF, (w >> 8) & 0xFF, w & 0xFF]
+        self.xfer(b)
 
-    def read(self, n):
-        """After LOAD falls: n words from the start address (one byte per strobe; nibble mode: 2)."""
-        out = []
-        for _ in range(n):
-            w = 0
-            for _ in range(2):
-                w = (w << 8) | self.b.uo()
-                for _ in range(2 if self.one_core else 1):
-                    self._strobe()
-            out.append(w)
-        return out
+    def write_dmem(self, addr, data):
+        self.xfer([0x12, addr >> 8, addr & 0xFF] + list(data))
 
-    def read_mem(self, addr, n, page=0):
-        """Halted: n words of memory from addr of `page` (results programs STOREd, for example)."""
-        self._start(addr, page=page)
-        self._set(self.LOAD, 0)
-        return self.read(n)
+    def read_dmem(self, addr, n):
+        return self.xfer([0x13, addr >> 8, addr & 0xFF], n, marker=True)[1]
 
-    def load_hex(self, path, page=0):
+    def write_cfg(self, reg, data):
+        self.xfer([0x22, reg] + list(data))
+
+    def read_cfg(self, reg, n=1):
+        return self.xfer([0x23, reg], n)[1]
+
+    def halt(self, mask=3):
+        self.xfer([0x30, mask])
+
+    def run(self, mask=3):
+        self.xfer([0x31, mask])
+
+    def restart(self, mask=3):
+        self.xfer([0x32, mask])
+
+    def peek(self, core):
+        b = self.xfer([0x50, core], 41)[1]
+        return {"pc": (b[0] << 8) | b[1], "regs": [(b[2 + 2 * i] << 8) | b[3 + 2 * i] for i in range(16)],
+                "status": b[34:38], "pins": b[38:41]}
+
+    def flags(self):
+        """Sticky flags (config 0x06): per core c bit 3c collision, 3c+1 pin fault; bit 7 host overrun."""
+        return self.read_cfg(0x06)[0]
+
+    def clear_flags(self):
+        self.write_cfg(0x06, [0xFF])
+
+    def give_pins(self, uio_owner=0x00, uio_free=0xFF, uo_owner=0x00, uo_free=0x7F):
+        """Set every pin's owner and free bit (config 0x00-0x03; bit i = pin i, owner 0/1 = core)."""
+        self.write_cfg(0x00, [uio_owner, uio_free, uo_owner, uo_free])
+
+    def load_hex(self, core, path):
         with open(path) as f:
-            self.load([int(l.split()[0], 16) for l in f if l.strip() and not l.startswith("//")], page=page)
+            words = [int(l, 16) for l in f.read().split()]
+        self.write_imem(core, 0, words)
+        return words
 
-    def config(self, reg, value):
-        self._start(reg, config=1)
-        self._send(0)
-        self._send(value & 0xFF)
-        self._set(self.LOAD, 0)
-
-    def run(self, resume=0, view=0, reg=0, core=0):
-        """Release HALT. The debug view (ui[5:4]), register / status page (ui[2:0]) and core
-        (ui[3]) apply once running; ui[3] is first read as RESUME when HALT falls."""
-        self.b.uio_drive(False)
-        self._ui(self.HALT | (view << 4) | (self.RESUME if resume else 0) | (reg & 7))
-        self._set(self.HALT, 0)
-        self._ui((view << 4) | (self.RESUME if core else 0) | (reg & 7))
-
-    def view(self, view, reg=0, core=0):
-        self._ui((view << 4) | (0x08 if core else 0) | (reg & 7))
-        return self.b.uo()
-
-    # ---- demos ----
-    def demo_uart_bridge(self):
-        """Full-duplex UART bridge: RX on uio[1] (core 0), TX on uio[4] (core 1), 115200 8N1."""
+    def run_one(self, name, core=0):
+        """Halt both cores, free every pin, load name.hex on one core and start it."""
         self.halt()
-        self.load_hex("uart_full_duplex_rx.hex")
-        self.load_hex("uart_full_duplex_tx.hex", page=1)
-        self.config(0x01, 0x10)            # pin 4 to core 1
-        self.config(0x00, 0x03)            # both cores
-        self.run(view=3, reg=1)            # status page 1: queue counts
+        self.give_pins()
+        self.load_hex(core, name + ".hex")
+        self.restart(1 << core)
 
-    def demo_usb(self, pid=0xC3, payload=(0xFC, 0xFF, 0x48), packet_hex=None):
-        """Low-speed USB transmit on uio[0] (D+) and uio[1] (D-). Load core 1 with a packet
-        program (usb_packet.py writes one for any payload: assemble it on the PC, copy the hex)."""
+    def run_two(self, name0, name1):
         self.halt()
-        self.load_hex("usb_ls_tx.hex")
-        self.load_hex(packet_hex or "usb_ls_packet.hex", page=1)
-        self.config(0x01, 0x00)            # all pins to core 0 (the line coder)
-        self.config(0x00, 0x03)
-        self.run()
+        self.give_pins()
+        self.load_hex(0, name0 + ".hex")
+        self.load_hex(1, name1 + ".hex")
+        self.restart(3)
 
-    def demo_ds18b20(self):
-        """DS18B20 on uio[0] (4.7 kOhm pull-up to 3.3 V): runs ds18b20_temp.hex, which measures
-        over and over; call ds18b20_read() whenever you want a reading."""
-        self.run_one("ds18b20_temp")
+    def _word(self, addr):
+        b = self.read_dmem(addr, 2)
+        return b[0] | (b[1] << 8)
+
+    # ---- demos that use the data memory (the core keeps running) ----
+    def uart_send(self, text, timeout_ms=2000):
+        """uart_tx_host.hex must be running: send text (str or bytes) at 115200 on uio[0]."""
+        data = text.encode() if isinstance(text, str) else bytes(text)
+        for i in range(0, len(data), 1000):
+            part = data[i:i + 1000]
+            self.write_dmem(2, part)
+            self.write_dmem(0, [len(part) & 0xFF, len(part) >> 8])
+            t = 0
+            while self._word(0) and t < timeout_ms:
+                time.sleep_ms(10)
+                t += 10
+
+    def uart_received(self, n):
+        """uart_echo.hex: the last bytes it received (its ring buffer at 0x300)."""
+        return self.read_dmem(0x300, n)
+
+    def usb_send(self, pid=0xC3, payload=(0xFC, 0xFF, 0x48)):
+        """usb_ls_tx.hex on core 0 and usb_ls_packet.hex on core 1 must be running (demo_usb)."""
+        payload = list(payload)
+        self.write_dmem(2, [pid, len(payload)] + payload)
+        self.write_dmem(0, [1, 0])
+
+    def demo_usb(self):
+        self.run_two("usb_ls_tx", "usb_ls_packet")
+        self.write_dmem(0, [0, 0])
+        self.usb_send()
+
+    def ws2812(self, grb_bytes):
+        """ws2812.hex must be running: set the LED colours (3 bytes per LED, G R B)."""
+        b = list(grb_bytes)
+        self.write_dmem(2, b)
+        self.write_dmem(0, [len(b) & 0xFF, len(b) >> 8])
+
+    def demo_ws2812(self):
+        self.write_dmem(0, [0, 0])
+        self.run_one("ws2812")
+        self.ws2812([0x10, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10])
 
     def ds18b20_read(self):
-        """The last scratchpad the program stored (results(): core 0 halts briefly). Degrees C,
-        or None (no presence pulse, or a bad CRC)."""
-        mem = self.results(10)
+        """ds18b20_temp.hex running: the last reading in degrees C, or None (no device, bad CRC)."""
+        mem = self.read_dmem(0x100, 10)
         if mem[9]:
             return None
         return ds18b20_celsius(mem[:9])
 
-    def demo_uart_upper(self):
-        """Full-duplex echo in upper case: RX on uio[1] (core 0), TX on uio[0] (core 1)."""
-        self.halt()
-        self.load_hex("uart_full_duplex_rx.hex")
-        self.load_hex("uart_upper_tx.hex", page=1)
-        self.config(0x01, 0x01)            # pin 0 to core 1
-        self.config(0x00, 0x03)
-        self.run(view=3, reg=1)
+    def ps2_keys(self):
+        """ps2_rx.hex running: every frame received so far, as (errors, byte)."""
+        n = self._word(0x100)
+        b = self.read_dmem(0x102, 2 * n) if n else []
+        return [(b[i + 1], b[i]) for i in range(0, len(b), 2)]
 
-    def run_one(self, name):
-        """Halt, load name.hex on core 0 alone, run."""
-        self.halt()
-        self.config(0x00, 0x01)
-        self.config(0x01, 0x00)
-        self.load_hex(name + ".hex")
-        self.run()
+    def nec_last(self):
+        """nec_ir.hex running: (errors, command, address, frames decoded)."""
+        b = self.read_dmem(0x100, 6)
+        return (b[1], b[0], b[2] | (b[3] << 8), b[4] | (b[5] << 8))
 
-    def results(self, n, addr=0xF0):
-        """Halt core 0 alone (nibble mode: uio is not driven, so a wired device is never fought),
-        read n result bytes a program stored from addr, resume."""
-        self.halt(core=0)
-        mem = [w & 0xFF for w in self.read_mem(addr, n)]
-        self.run(resume=1)
-        return mem
+    def onewire_rom(self):
+        b = self.read_dmem(0x100, 9)
+        return None if b[8] else b[:8]
+
+    def swd_dpidr(self):
+        b = self.read_dmem(0x100, 4)
+        return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)
 
     # ---- bring-up and tour ----
     def check_all(self, names=None, files=True):
-        """No wiring needed. Loads every example with readback (files=False: skip), then runs the
-        built-in self-test on both cores and compares R1-R7. Returns the list of failures."""
+        """No wiring needed. Checks the ID, a data-memory write/read, loads every example (files=False:
+        skip), and runs the self-test on each core. Returns the list of failures."""
         bad = []
+        if self.id() != [0x46, 0x58, 3, 1]:
+            bad.append(("ID", self.id()))
         self.halt()
+        pattern = [(37 * i + 11) & 0xFF for i in range(64)]
+        self.write_dmem(0x380, pattern)
+        if self.read_dmem(0x380, 64) != pattern:
+            bad.append(("data memory", "readback mismatch"))
         for name in (names if names is not None else ALL_HEX) if files else []:
             try:
-                self.load_hex(name + ".hex")
-            except Exception as e:          # readback mismatch or missing file
+                self.load_hex(0, name + ".hex")
+            except Exception as e:
                 bad.append((name, str(e)))
-        self.halt()
-        self.load(SELFTEST)
-        self.load(SELFTEST, page=1)
-        self.config(0x01, 0x00)
-        self.config(0x00, 0x03)
-        self.run()
+        self.give_pins()
+        self.clear_flags()
         for core in (0, 1):
+            self.write_imem(core, 0, SELFTEST)
+            self.restart(1 << core)
+            for _ in range(50):
+                p = self.peek(core)
+                if p["pc"] == SELFTEST_PARK:
+                    break
             for r, v in SELFTEST_REGS.items():
-                got = self.view(1, reg=r, core=core)
-                if got != v:
-                    bad.append(("selftest core %d R%d" % (core, r), "got %02X, expected %02X" % (got, v)))
+                if p["regs"][r] != v:
+                    bad.append(("selftest core %d R%d" % (core, r), "got %04X, expected %04X" % (p["regs"][r], v)))
+            self.halt(1 << core)
+        if self.flags():
+            bad.append(("flags", "%02X" % self.flags()))
         print("check_all:", "OK" if not bad else bad)
         return bad
 
@@ -264,23 +303,26 @@ class FlexPIO:
         """Every demo in turn: shows the wiring, waits for Enter, runs it, waits, shows results."""
         steps = [
             ("UART TX: 'H' forever", "uio[0] -> adapter RX, 115200 8N1", lambda: self.run_one("test_program"), None),
-            ("UART echo", "adapter TX -> uio[1], RX <- uio[0]", lambda: self.run_one("uart_echo"), None),
-            ("UART bridge, 2 cores", "adapter TX -> uio[1], RX <- uio[4]", self.demo_uart_bridge, None),
-            ("UART echo in upper case, 2 cores", "adapter TX -> uio[1], RX <- uio[0]", self.demo_uart_upper, None),
+            ("UART text from the host", "uio[0] -> adapter RX", lambda: (self.write_dmem(0, [0, 0]), self.run_one("uart_tx_host"),
+                                                                       self.uart_send("Hello from FlexPIO v3\r\n")), None),
+            ("UART echo", "adapter TX -> uio[1], RX <- uio[0]", lambda: self.run_one("uart_echo"),
+             lambda: self.uart_received(16)),
+            ("UART bridge, 2 cores", "adapter TX -> uio[1], RX <- uio[4]",
+             lambda: self.run_two("uart_full_duplex_rx", "uart_full_duplex_tx"), None),
+            ("UART echo in upper case, 2 cores", "adapter TX -> uio[1], RX <- uio[0]",
+             lambda: self.run_two("uart_full_duplex_rx", "uart_upper_tx"), None),
             ("SPI flash ID", "uio[0] MOSI, [1] SCK, [2] MISO, [3] CS", lambda: self.run_one("spi_4wire"),
-             lambda: [self.view(1, reg=r) for r in (2, 3)]),
-            ("I2C write + read 0x50", "uio[0] SDA, [1] SCL, pull-ups", lambda: self.run_one("i2c_rw"), None),
-            ("PS/2 keyboard (press keys)", "uio[0] DATA, [1] CLK, level shifter", lambda: self.run_one("ps2_rx"),
-             lambda: self.results(8)),
-            ("SWD DPIDR", "uio[0] SWDIO, [1] SWCLK, GND", lambda: self.run_one("swd_read"),
-             lambda: self.results(2)),
-            ("USB low-speed packet, 2 cores", "analyser on uio[0] D+, [1] D-", self.demo_usb, None),
-            ("WS2812 LEDs", "uio[0] -> DIN", lambda: self.run_one("ws2812"), None),
-            ("1-Wire ROM", "uio[0] DQ, 4.7k to 3.3 V", lambda: self.run_one("onewire_rom"),
-             lambda: self.results(9)),
-            ("DS18B20 temperature", "uio[0] DQ, 4.7k to 3.3 V", self.demo_ds18b20, self.ds18b20_read),
-            ("NEC IR (press a key)", "IR receiver -> uio[0]", lambda: self.run_one("nec_ir"),
-             lambda: self.results(3)),
+             lambda: self.peek(0)["regs"][2:4]),
+            ("I2C write + read 0x50", "uio[0] SDA, [1] SCL, pull-ups", lambda: self.run_one("i2c_rw"),
+             lambda: self.peek(0)["regs"][1]),
+            ("PS/2 keyboard (press keys)", "uio[0] DATA, [1] CLK, level shifter",
+             lambda: (self.write_dmem(0x100, [0, 0]), self.run_one("ps2_rx")), self.ps2_keys),
+            ("SWD DPIDR", "uio[0] SWDIO, [1] SWCLK, GND", lambda: self.run_one("swd_read"), self.swd_dpidr),
+            ("USB low-speed packets, 2 cores", "analyser on uio[0] D+, [1] D-", self.demo_usb, None),
+            ("WS2812 LEDs", "uio[0] -> DIN", self.demo_ws2812, None),
+            ("1-Wire ROM", "uio[0] DQ, 4.7k to 3.3 V", lambda: self.run_one("onewire_rom"), self.onewire_rom),
+            ("DS18B20 temperature", "uio[0] DQ, 4.7k to 3.3 V", lambda: self.run_one("ds18b20_temp"), self.ds18b20_read),
+            ("NEC IR (press a key)", "IR receiver -> uio[0]", lambda: self.run_one("nec_ir"), self.nec_last),
         ]
         for title, wiring, start, result in steps:
             a = input("\n%s\n  wiring: %s\n  Enter to run, s to skip, q to quit: " % (title, wiring))
@@ -293,9 +335,3 @@ class FlexPIO:
             if result:
                 print("  result:", result())
         self.halt()
-
-    def usb_send(self, packet_hex):
-        """Send another packet: reload only core 1; core 0 keeps running and sends it at once."""
-        self.halt(core=1)
-        self.load_hex(packet_hex, page=1)
-        self.run(core=0)

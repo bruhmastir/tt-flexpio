@@ -55,7 +55,8 @@ module serial_unit (
 	wire [16:0] n_full = {1'b0, rate_m1} + 17'd1;
 	wire [15:0] mid    = n_full[16:1];
 	wire        is_serial = run && (is_out_s || is_in_s);
-	wire        sample_bit = pins[data_pin];
+	wire [31:0] pins32     = {8'd0, pins};        // pins 24-31 do not exist: read 0 (and no index out of range)
+	wire        sample_bit = pins32[data_pin];
 
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin

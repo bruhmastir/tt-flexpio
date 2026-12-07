@@ -17,3 +17,9 @@ __pycache__/
 test/step0/
 formal/dmem/
 formal/dmem_*/
+formal/core_prove/
+formal/core_cover/
+formal/imem_prove/
+formal/imem_cover/
+formal/core_local.sby
+formal/core_local_*/
