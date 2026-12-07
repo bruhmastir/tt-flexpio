@@ -43,17 +43,18 @@
   "//": "===== v3 step 0: three IHP 2-port SRAM macros (docs/design-notes.md, v3 step 0) =====",
   "//": "Power: Tiny Tapeout's Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py + odb_stripes.py, from",
   "//": "TinyTapeout/ttihp-cmos5l-sram-example, the fix the challenge FAQ names) replaces v2's odb_sram_stripes.py.",
-  "//": "Floorplan: u_dmem (512x16) at the bottom left; u_imem0 (512x32) stacked above it, 50 um higher than its",
-  "//": "top edge so the data memory's pins have a routing channel; u_imem1 (512x32) at the bottom, right of them.",
-  "//": "All FS: pins on the top edge. The 2P family shares one column layout: the 512x16 is the 512x32 without",
-  "//": "8 column pairs on each side, so with u_dmem 141.44 um (8 x 17.68) right of u_imem0 every u_dmem power",
-  "//": "column sits on a u_imem0 column and a full-height stripe over both lands on a column of each.",
-  "//": "u_imem1 is 40 column pitches (707.2 um) right of u_imem0, so the grid lands on its columns too.",
+  "//": "Floorplan (2026-12-07, after the stacked layout overflowed Metal3): u_imem0 bottom left and u_imem1 bottom",
+  "//": "right (FS: pins on their top edge); u_dmem (512x16) top centre, N, so its pins are on its bottom edge. Every",
+  "//": "macro's pins face one logic band (y 224-484, full width), which also joins the space either side of u_dmem",
+  "//": "and the I/O pins on the top edge. In the stacked layout the logic piled into the 210 um band above u_imem0,",
+  "//": "where Metal3 (the only horizontal signal layer) ran at up to 2x capacity, and the right third sat empty.",
+  "//": "Power: u_imem1 is 57 column pitches (17.68 um) right of u_imem0; u_dmem is 141.44 um (the 8 column pairs the",
+  "//": "512x16 lacks) + 28 pitches right of u_imem0, so every stripe lands on a column of each macro it crosses.",
   "MACROS": {
     "RM_IHPSG13_2P_512x32_c2_bm_bist": {
       "instances": {
-        "u_imem0.u_sram": { "location": [16.80, 275.94], "orientation": "FS" },
-        "u_imem1.u_sram": { "location": [724.00, 3.78], "orientation": "FS" }
+        "u_imem0.u_sram": { "location": [16.80, 3.78], "orientation": "FS" },
+        "u_imem1.u_sram": { "location": [1024.56, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_2P_512x32_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_2P_512x32_c2_bm_bist.lef"],
@@ -67,7 +68,7 @@
     },
     "RM_IHPSG13_2P_512x16_c2_bm_bist": {
       "instances": {
-        "u_dmem.g_1k.u_sram": { "location": [158.24, 3.78], "orientation": "FS" }
+        "u_dmem.g_1k.u_sram": { "location": [653.28, 483.84], "orientation": "N" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_2P_512x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_2P_512x16_c2_bm_bist.lef"],
