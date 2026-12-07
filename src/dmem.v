@@ -1,0 +1,96 @@
+// Shared data memory (v3): 1024 bytes in one RM_IHPSG13_2P_512x16_c2_bm_bist (512 x 16 bits).
+// Port A = core 0, port B = core 1; the host uses a port whose core is idle in that cycle.
+// Byte and 16-bit word access: a byte write uses the macro's bit mask, a word access ignores bit 0.
+//
+// The macro does not handle two ports touching one word in the same cycle. The rules (all compare
+// word addresses, addr[9:1]):
+//   - Two core writes to one word: merged into one write on port A (both byte masks); if they
+//     write the same byte, core 0's byte wins and both cores' collision flags are set.
+//   - A core read of a word the other port writes in the same cycle: the read is done on the
+//     WRITING port instead, with read and write together (the macro then returns the new word,
+//     "write-through", datasheet). The reader gets the word including the other core's write.
+//     This replaces the write buffers of the spec draft (docs/v3-overnight-log.md, decision N2).
+//   - The host waits while either core touches the same word, or while its port's core is busy.
+// No core ever waits for the memory, and no write is lost.
+`default_nettype none
+
+module dmem (
+	input  wire        clk,
+	input  wire        rst_n,
+	input  wire [1:0]  rd,             // per core
+	input  wire [1:0]  wr,
+	input  wire [19:0] addr,           // 10-bit byte address per core
+	input  wire [1:0]  word,
+	input  wire [31:0] wdata,          // 16 bits per core (byte access: [7:0])
+	output wire [31:0] rdata,          // the word read in the previous cycle, per core
+	output wire [1:0]  collision,      // pulse, per core
+	input  wire        host_rd,
+	input  wire        host_wr,
+	input  wire [9:0]  host_addr,
+	input  wire [7:0]  host_wdata,
+	output wire        host_ack,       // the host's access happens this cycle
+	output wire [7:0]  host_rdata      // the byte, in the cycle after a host_rd was acked
+);
+	wire [8:0]  wa0 = addr[9:1],  wa1 = addr[19:11];
+	wire [15:0] bm0 = word[0] ? 16'hFFFF : addr[0]  ? 16'hFF00 : 16'h00FF;
+	wire [15:0] bm1 = word[1] ? 16'hFFFF : addr[10] ? 16'hFF00 : 16'h00FF;
+	wire [15:0] d0  = word[0] ? wdata[15:0]  : {wdata[7:0],   wdata[7:0]};
+	wire [15:0] d1  = word[1] ? wdata[31:16] : {wdata[23:16], wdata[23:16]};
+
+	wire same  = wa0 == wa1;
+	wire merge = wr[0] && wr[1] && same;
+	assign collision = {2{merge && |(bm0 & bm1)}};
+	wire x0 = rd[0] && wr[1] && same;      // core 0 reads the word core 1 writes: read it on port B
+	wire x1 = rd[1] && wr[0] && same;      // core 1 reads the word core 0 writes: read it on port A
+
+	// Host: a port whose core is idle, and no core touching the same word
+	wire       busy0 = rd[0] || wr[0], busy1 = rd[1] || wr[1];
+	wire [8:0] hwa   = host_addr[9:1];
+	wire       hclash = (busy0 && wa0 == hwa) || (busy1 && wa1 == hwa);
+	wire       h_req  = (host_rd || host_wr) && !hclash;
+	wire       hA     = h_req && !busy0;
+	wire       hB     = h_req && busy0 && !busy1;
+	assign host_ack   = hA || hB;
+	wire [15:0] hbm   = host_addr[0] ? 16'hFF00 : 16'h00FF;
+	wire [15:0] hd    = {host_wdata, host_wdata};
+
+	// Port A
+	wire        a_wen  = wr[0] || merge || (hA && host_wr);
+	wire        a_ren  = (rd[0] && !x0) || x1 || (hA && host_rd);
+	wire [8:0]  a_addr = hA ? hwa : wa0;
+	wire [15:0] a_bm   = hA ? hbm : merge ? (bm0 | bm1) : bm0;
+	wire [15:0] a_din  = hA ? hd  : merge ? ((d0 & bm0) | (d1 & bm1 & ~bm0)) : d0;
+	// Port B
+	wire        b_wen  = (wr[1] && !merge) || (hB && host_wr);
+	wire        b_ren  = (rd[1] && !x1) || x0 || (hB && host_rd);
+	wire [8:0]  b_addr = hB ? hwa : wa1;
+	wire [15:0] b_bm   = hB ? hbm : bm1;
+	wire [15:0] b_din  = hB ? hd  : d1;
+
+	// Who gets which port's output in the next cycle
+	reg s0, s1, sh, hhi;
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) begin s0 <= 1'b0; s1 <= 1'b1; sh <= 1'b0; hhi <= 1'b0; end
+		else begin
+			if (rd[0]) s0 <= x0;               // 0: port A, 1: port B
+			if (rd[1]) s1 <= !x1;
+			if (hA || hB) begin sh <= hB; hhi <= host_addr[0]; end
+		end
+	end
+	wire [15:0] qa, qb;
+	assign rdata[15:0]  = s0 ? qb : qa;
+	assign rdata[31:16] = s1 ? qb : qa;
+	wire [15:0] hq = sh ? qb : qa;
+	assign host_rdata = hhi ? hq[15:8] : hq[7:0];
+
+	RM_IHPSG13_2P_512x16_c2_bm_bist u_sram (
+		.A_CLK(clk), .A_MEN(1'b1), .A_WEN(a_wen), .A_REN(a_ren), .A_ADDR(a_addr),
+		.A_DIN(a_din), .A_DLY(1'b1), .A_DOUT(qa), .A_BM(a_bm),
+		.A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
+		.A_BIST_REN(1'b0), .A_BIST_ADDR(9'd0), .A_BIST_DIN(16'd0), .A_BIST_BM(16'd0),
+		.B_CLK(clk), .B_MEN(1'b1), .B_WEN(b_wen), .B_REN(b_ren), .B_ADDR(b_addr),
+		.B_DIN(b_din), .B_DLY(1'b1), .B_DOUT(qb), .B_BM(b_bm),
+		.B_BIST_CLK(1'b0), .B_BIST_EN(1'b0), .B_BIST_MEN(1'b0), .B_BIST_WEN(1'b0),
+		.B_BIST_REN(1'b0), .B_BIST_ADDR(9'd0), .B_BIST_DIN(16'd0), .B_BIST_BM(16'd0)
+	);
+endmodule

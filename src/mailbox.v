@@ -2,7 +2,7 @@
 
 // Mailboxes between cores (step 7, docs/design-notes.md "Mailboxes: detailed design").
 //
-// box[to][from] is a FIFO queue of MBOX_DEPTH (1 or 2) 8-bit messages, written only by core
+// box[to][from] is a FIFO queue of MBOX_DEPTH (1 or 2) W-bit messages (v3: 16-bit), written only by core
 // `from` (SEND) and read only by core `to` (RECV). Each core has one inbox from every other core,
 // so two cores never write the same queue.
 //
@@ -16,7 +16,8 @@
 // Per-core ports are packed: core i uses bits [i*W +: W].
 module mailbox #(
 	parameter NUM_CORES  = 2,     // 2..8
-	parameter MBOX_DEPTH = 2      // 1 or 2
+	parameter MBOX_DEPTH = 2,     // 1 or 2
+	parameter W          = 16     // message width (v3: 16-bit registers)
 ) (
 	input  wire                   clk,
 	input  wire                   rst_n,
@@ -24,11 +25,11 @@ module mailbox #(
 	input  wire [NUM_CORES-1:0]   send_req,    // SEND in execute (core not halted)
 	input  wire [NUM_CORES-1:0]   recv_req,    // RECV in execute (core not halted)
 	input  wire [NUM_CORES*3-1:0] core_sel,    // the other core named by SEND / RECV
-	input  wire [NUM_CORES*8-1:0] send_data,
+	input  wire [NUM_CORES*W-1:0] send_data,
 	output wire [NUM_CORES-1:0]   send_stall,  // SEND waits: queue to core_sel is full
 	output wire [NUM_CORES-1:0]   recv_stall,  // RECV waits: queue from core_sel is empty
 	output wire [NUM_CORES-1:0]   recv_wr,     // RECV may write its register (core_sel is valid)
-	output wire [NUM_CORES*8-1:0] recv_data,   // oldest message from core_sel
+	output wire [NUM_CORES*W-1:0] recv_data,   // oldest message from core_sel
 	output wire [NUM_CORES*8-1:0] mbox_in,     // bit k: at least one message from core k waiting
 	output wire [NUM_CORES*8-1:0] mbox_out,    // bit k: my queue to core k is full
 	output wire [NUM_CORES*2-1:0] in_cnt,      // status page 1 (2 cores): messages from the other core
@@ -36,8 +37,8 @@ module mailbox #(
 `ifdef FORMAL
 	,
 	output wire [NUM_CORES*NUM_CORES*2-1:0] f_cnt,    // formal only (formal/mailbox_fv.sv): every
-	output wire [NUM_CORES*NUM_CORES*8-1:0] f_head,   // box's count, oldest and newer message
-	output wire [NUM_CORES*NUM_CORES*8-1:0] f_tail
+	output wire [NUM_CORES*NUM_CORES*W-1:0] f_head,   // box's count, oldest and newer message
+	output wire [NUM_CORES*NUM_CORES*W-1:0] f_tail
 `endif
 );
 
@@ -45,8 +46,8 @@ module mailbox #(
 
 	// Flattened per-box state: count and oldest message (box b at [b*2 +: 2] and [b*8 +: 8])
 	wire [NB*2-1:0] cnt;
-	wire [NB*8-1:0] head;
-	wire [NB*8-1:0] tail;
+	wire [NB*W-1:0] head;
+	wire [NB*W-1:0] tail;
 `ifdef FORMAL
 	assign f_cnt  = cnt;
 	assign f_head = head;
@@ -70,25 +71,25 @@ module mailbox #(
 				localparam B = t * NUM_CORES + f;
 				if (t == f) begin : gen_none
 					assign cnt[B*2 +: 2]  = 2'd0;
-					assign head[B*8 +: 8] = 8'd0;
-					assign tail[B*8 +: 8] = 8'd0;
+					assign head[B*W +: W] = {W{1'b0}};
+					assign tail[B*W +: W] = {W{1'b0}};
 				end else begin : gen_box
 					reg  [1:0] c;
-					reg  [7:0] d0;    // oldest message
-					reg  [7:0] d1;    // newer message (depth 2 only)
+					reg  [W-1:0] d0;  // oldest message
+					reg  [W-1:0] d1;  // newer message (depth 2 only)
 					wire full  = (c == MBOX_DEPTH);
 					wire empty = (c == 2'd0);
 					wire push  = send_req[f] && (core_sel[f*3 +: 3] == t) && !full;
 					wire pop   = recv_req[t] && (core_sel[t*3 +: 3] == f) && !empty;
-					wire [7:0] din = send_data[f*8 +: 8];
+					wire [W-1:0] din = send_data[f*W +: W];
 					// Slot the new message goes into, after this cycle's pop has moved the queue up
 					wire [1:0] wslot = c - pop;
 
 					always @(posedge clk or negedge rst_n) begin
 						if (!rst_n) begin
 							c  <= 2'd0;
-							d0 <= 8'd0;
-							d1 <= 8'd0;
+							d0 <= {W{1'b0}};
+							d1 <= {W{1'b0}};
 						end else if (clear[t] || clear[f]) begin
 							c  <= 2'd0;
 						end else begin
@@ -101,8 +102,8 @@ module mailbox #(
 						end
 					end
 					assign cnt[B*2 +: 2]  = c;
-					assign head[B*8 +: 8] = d0;
-					assign tail[B*8 +: 8] = d1;
+					assign head[B*W +: W] = d0;
+					assign tail[B*W +: W] = d1;
 				end
 			end
 		end
@@ -119,7 +120,7 @@ module mailbox #(
 			assign send_stall[i] = send_req[i] && sel_ok[i] && (cnt[bto*2 +: 2] == MBOX_DEPTH);
 			assign recv_stall[i] = recv_req[i] && sel_ok[i] && (cnt[bfrom*2 +: 2] == 2'd0);
 			assign recv_wr[i]    = sel_ok[i];
-			assign recv_data[i*8 +: 8] = head[bfrom*8 +: 8];
+			assign recv_data[i*W +: W] = head[bfrom*W +: W];
 
 			for (k = 0; k < 8; k = k + 1) begin : gen_bits
 				if (k < NUM_CORES && k != i) begin : gen_real
