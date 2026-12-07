@@ -47,6 +47,8 @@ The pin numbers below are the v2 ones; they will be re-checked as each example i
 | **New in v3:** USB packets from the host | as above. `fp.usb_send(payload)` writes the payload into data memory with `WRITE_DMEM`; nothing is reloaded |
 | **New in v3:** protocol hot-swap | one core keeps running while the host (or the other core, with `CSTORE`) writes a new protocol into its memory, then it jumps to it |
 | **New in v3:** I2C target | an I2C master (for example the RP2350 itself) on SDA/SCL, 4.7 kΩ pull-ups |
+| **Stretch goal:** low-speed USB device | D+/D- to a PC through a USB connector, 1.5 kΩ pull-up on D-; descriptors written into data memory with `fp.write_dmem` |
+| **Stretch goal:** 10BASE-T transmit | TD+/TD- through a pulse transformer (a MagJack Pmod). 10BASE-T needs ±100 ppm, so a dedicated oscillator may be needed |
 | SPI flash ID | MOSI, SCK, MISO, CS on 4 `uio` pins |
 | I2C master | SDA, SCL, 4.7 kΩ pull-ups |
 | PS/2 keyboard | DATA, CLK; keyboards are 5 V, so use a level shifter |

@@ -10,23 +10,23 @@ FlexPIO is a small programmable I/O processor with two cores. Instead of hard-wi
 
 **Each core.**
 - A pipeline (fetch, instruction register with registered decode, execute) at 60 MHz: one instruction per clock. Every jump and branch takes exactly 2 clocks, taken or not, so timing never depends on data. Stalls add their own cycles.
-- 32-bit instructions, its own 512-word instruction memory (an SRAM macro), 16 registers of 8 bits (`R0` reads 0).
-- An 8-bit ALU: `ADD SUB AND OR XOR`, shifts and rotates by 0-7 in both directions, `NOT`, nibble `SWAP`, bit reverse `BREV`, parity `PAR`.
+- 32-bit instructions, its own 512-word instruction memory (an SRAM macro), 16 registers of 16 bits (`R0` reads 0).
+- A 16-bit ALU: `ADD SUB AND OR XOR`, shifts and rotates by 0-15 in both directions, `NOT`, byte `SWAP`, bit reverse `BREV` (16 bits) and `BREVB` (inside each byte), parity `PAR`. `LDI` loads a 16-bit constant.
 - Branches with the target in the instruction: `BR` compares two registers or a register and an immediate (`== != < >=`), `BRBIT` tests one bit, `DJNZ` counts loops. `CALL`/`RET` with a 4-deep return stack.
 - **Side-set:** any instruction can also set 2 consecutive pins (for example a clock and a chip select) in the same cycle.
 - `CSTORE` writes a 32-bit instruction word into its own or the other core's memory, so a program can build code, and a protocol can be swapped while the other core keeps running.
 - All inputs pass through two-flop synchronisers.
 
-**Data memory.** 1024 bytes shared by both cores, with a port each, so the cores never wait for each other. `LOAD Rd, [base + Ra]` and `STORE Rs, [base + Ra]` reach any byte, optionally stepping `Ra`. The host reads and writes it while both cores run, so data (a USB payload, a colour table, a received packet) moves without reloading a program.
+**Data memory.** 1024 bytes shared by both cores, with a port each, so the cores never wait for each other. `LOAD Rd, [base + Ra]` and `STORE Rs, [base + Ra]` reach any byte, or a 16-bit word with `.W`, optionally stepping `Ra`. The host reads and writes it while both cores run, so data (a USB payload, a colour table, a received packet) moves without reloading a program.
 
-**Pins.** The programs see three 8-bit groups: `uio[7:0]` (bidirectional, per-pin direction), `uo[6:0]` (outputs) and `ui[4:0]` (inputs). The host port uses the remaining 4 pins.
+**Pins.** The programs see three 8-bit groups (the low byte of a register): `uio[7:0]` (bidirectional, per-pin direction), `uo[6:0]` (outputs) and `ui[4:0]` (inputs). The host port uses the remaining 4 pins.
 - `OUT_P` / `OUT_I` set the selected pins; `OUT_I` gives each pin its own immediate bit. A mode decides what the core's other pins do: hold, drive 0, or release (high-Z). Release gives open-drain lines for I2C.
 - Every pin is **free** after reset or owned by one core. `PINOWN` claims free pins and frees the core's own; the host can set any owner. A core never changes a pin it does not own: the write is skipped and a sticky pin-fault flag is set.
 - `IN_P` reads any pin. `WAIT` stalls until the pins match a pattern, optionally giving up after a number of bit periods, so a missing device cannot hang a program. `DELAY` stalls for 1 to 65536 cycles.
 
-**Serial unit.** Shifts 1 to 8 bits per instruction in hardware, one bit every N clocks (`RATE`, 1-65536). LSB or MSB first, and an optional clock on any pin in SPI modes 0-3.
+**Serial unit.** Shifts 1 to 16 bits per instruction in hardware, one bit every N clocks (`RATE`, 1-65536). LSB or MSB first, and an optional clock on any pin in SPI modes 0-3.
 
-**Mailboxes.** A 2-deep byte queue each way between the cores. `SEND` stalls only while the queue is full, `RECV` only while it is empty, and a `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so the cores stay cycle-exact with each other.
+**Mailboxes.** A 2-deep queue of 16-bit messages each way between the cores. `SEND` stalls only while the queue is full, `RECV` only while it is empty, and a `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so the cores stay cycle-exact with each other.
 
 **Host port.** An SPI target on 4 fixed pins replaces the v2 loader and debug view. The host loads both memories, writes config, starts, halts and restarts each core, and reads a core's registers and PC (`PEEK`), all without taking pins from the running programs and without ever stalling a core.
 
@@ -69,7 +69,7 @@ The chip **starts with every core halted** after reset, because the memories pow
 | `0x30` | `HALT` | core mask | freeze between instructions |
 | `0x31` | `RUN` | core mask | continue from where it halted; after reset, start at address 0 |
 | `0x32` | `RESTART` | core mask | address 0 with the return stack, queues and serial state cleared, then run |
-| `0x50` | `PEEK` | core | out: PC (2), R0-R15 (16), status (4), pins (3). `HALT` first for a consistent snapshot |
+| `0x50` | `PEEK` | core | out: PC (2), R0-R15 (32, high byte first), status (4), pins (3). `HALT` first for a consistent snapshot |
 
 Reserved for later: `0x03` `READ_IMEM`, `0x33` `STEP`, `0x40`/`0x41` `PUSH`/`POP` (host FIFOs), `0x60` `STATUS`.
 
@@ -83,6 +83,7 @@ Reserved for later: `0x03` `READ_IMEM`, `0x33` `STEP`, `0x40`/`0x41` `PUSH`/`POP
 | `0x03` | `uo` free mask, bits 6:0 | `7F` |
 | `0x04`, `0x05` | side-set base pin of core 0, core 1 (pin number 0-23) | `00` |
 | `0x06` | sticky flags, write 1 to clear: bit 3i data-memory collision, 3i + 1 pin fault, 3i + 2 write-protect fault (reserved) of core i; bit 7 `HOST_OVERRUN` | `00` |
+| `0x07`-`0x17` | reserved for later features: write protection, the `DBG` view, IRQ and FIFOs, more cores, the CRC unit | |
 
 To give a pin to a core, write its owner register first, then clear its free bit. Setting a free bit releases the pin whatever its owner.
 
