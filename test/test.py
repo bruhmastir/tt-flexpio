@@ -1104,3 +1104,70 @@ async def test_nec_ir(dut):
     await nec_send(h, [0x9A, 0x65, 0x5C, 0xA2])       # ~0x5C = 0xA3: the command check fails
     assert await result() == [0x025C, 0x009A, 2]
     assert await h.read_dmem(0x108, 4) == [0x9A, 0x65, 0x5C, 0xA2]
+
+
+
+async def swd_target(h, value, good_parity, log, stop):
+    """SWD target answering a DPIDR read (ported unchanged from the v2 tests)."""
+    bits = [1, 0, 0] + [(value >> k) & 1 for k in range(32)]
+    bits.append((bin(value).count("1") & 1) ^ (0 if good_parity else 1))
+    ones, max_ones, req, state, n, prev = 0, 0, [], "reset", 0, "1"
+    contention = 0
+    while not stop[0]:
+        await ClockCycles(h.dut.clk, 1)
+        await Timer(1, unit="ns")
+        clk, dio = h.pad_bit(1), h.pad_bit(0)
+        if state in ("target", "trn2") and dio != "z":
+            contention += 1
+        if prev == "0" and clk == "1":
+            if state == "reset":
+                ones = ones + 1 if dio == "1" else 0
+                max_ones = max(max_ones, ones)
+                if dio == "0" and max_ones >= 50:
+                    state = "idle"
+            elif state == "idle":
+                if dio == "1":
+                    req, state = [1], "req"
+            elif state == "req":
+                req.append(int(dio == "1"))
+                if len(req) == 8:
+                    state, n = "trn", 0
+            elif state == "trn":
+                state = "target"
+                h.set_uio_bit(0, bits[0])
+                n = 1
+            elif state == "target":
+                if n < len(bits):
+                    h.set_uio_bit(0, bits[n])
+                    n += 1
+                else:
+                    state = "trn2"
+            elif state == "trn2":
+                state = "done"
+            elif state == "done":
+                log["after"] = log.get("after", 0) + 1
+        prev = clk
+    log.update(max_ones=max_ones, req=sum(b << k for k, b in enumerate(req)), contention=contention,
+               state=state)
+
+
+@cocotb.test()
+async def test_swd_read(dut):
+    h = await setup(dut)
+    idcode = 0x2BA01477
+    park = label_addr("swd_read.asm", "park")
+    for good in (True, False):
+        await h.halt(1)
+        prog = await h.load(0, assemble_file("swd_read.asm"))
+        log, stop = {}, [False]
+        t = cocotb.start_soon(swd_target(h, idcode, good, log, stop))
+        await h.restart(1)
+        p = await wait_pc(h, 0, park, 400)
+        stop[0] = True
+        await t
+        assert log["max_ones"] >= 50 and log["req"] == 0xA5 and log["contention"] == 0
+        assert log["state"] == "done" and log.get("after", 0) == 8
+        assert p["regs"][4] == 0x20 and p["regs"][3] == (0 if good else 1)
+        b = await h.read_dmem(0x100, 4)
+        assert b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24 == idcode
+        h.set_uio_bit(0, 0)

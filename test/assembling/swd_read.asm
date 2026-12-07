@@ -7,20 +7,23 @@
 ; The host sets SWDIO while SWCLK is low; the target samples it on the rising edge. In the read
 ; phase the target changes SWDIO after a rising edge and the host samples it before the next one.
 ; Results: R4 = ACK in bits 7:5 (OK = 0x20), R3 = parity check (0 = good), and the 32-bit value
-; is stored in memory: word 0xF0 = bits 15:0, word 0xF1 = bits 31:16 (STORE as data RAM).
+; is stored in the data memory: LO (word 0x100) = bits 15:0, HI (word 0x102) = bits 31:16.
+; v3 port: BR/BRBIT/DJNZ replace LDI + JMPA; loops end when the bit mask reaches bit 8 (registers
+; are 16 bits, so the mask no longer overflows to 0 after bit 7).
 ; Run by test_swd_read (test/test.py).
 ;
 ; Pins: 0 = SWDIO, 1 = SWCLK.
-; R1 byte / bit mask  R2 bit mask / byte in  R3 parity  R4 R5 results  R6 R7 scratch
+; R1 byte / bit mask  R2 bit mask / byte in  R3 parity  R4 R5 results  R6 scratch
 
+.equ LO, 0x100
+.equ HI, 0x102
+
+        PINOWN R1, UIO, CLAIM, 0x03   ; v3: claim SWDIO and SWCLK
         OUT_I 1, 0x03           ; SWDIO and SWCLK high
         LDI   R4, 7
 reset:  LDI   R1, 0xFF          ; 7 x 8 = 56 ones: line reset
         CALL  wbyte
-        LDI   R5, 1
-        SUB   R4, R4, R5
-        LDI   R7, reset
-        JMPA  R7, R4, NEZ
+        DJNZ  R4, reset
         LDI   R1, 0x00          ; idle
         CALL  wbyte
         LDI   R1, 0xA5          ; request: read DPIDR
@@ -36,13 +39,15 @@ reset:  LDI   R1, 0xFF          ; 7 x 8 = 56 ones: line reset
         CALL  rbyte
         MOV   R5, R2
         CALL  rbyte
-        LDI   R6, 0xF0
-        STORE R6, R2, R5        ; word F0 = bits 15:0
+        SHL   R2, R2, 8
+        OR    R2, R2, R5
+        STORE.W R2, [LO]        ; bits 15:0
         CALL  rbyte
         MOV   R5, R2
         CALL  rbyte
-        LDI   R6, 0xF1
-        STORE R6, R2, R5        ; word F1 = bits 31:16
+        SHL   R2, R2, 8
+        OR    R2, R2, R5
+        STORE.W R2, [HI]        ; bits 31:16
         LDI   R1, 0x80          ; parity bit: R3 = 0 if good
         CALL  rbits
         OUT_I 0, 0x02           ; turnaround back
@@ -57,8 +62,7 @@ park:   JMP   park
 ; send R1, LSB first
 wbyte:  LDI   R2, 1
 wb:     AND   R6, R1, R2
-        LDI   R7, w1
-        JMPA  R7, R6, NEZ
+        BR    NE, R6, 0, w1
         OUT_I 0, 0x03           ; SWCLK low, SWDIO 0
         JMP   wc
 w1:     OUT_I 0, 0x02           ; SWCLK low
@@ -67,8 +71,7 @@ wc:     DELAY 4
         OUT_I 1, 0x02           ; SWCLK high: the target samples
         DELAY 4
         ADD   R2, R2, R2
-        LDI   R7, wb
-        JMPA  R7, R2, NEZ
+        BRBIT R2, 8, 0, wb      ; 16-bit registers: stop when the mask reaches bit 8
         RET
 
 ; read 8 bits into R2 (rbyte), or from bit mask R1 up to bit 7 (rbits); parity into R3
@@ -76,15 +79,12 @@ rbyte:  LDI   R1, 1
 rbits:  LDI   R2, 0
 rb:     OUT_I 0, 0x02           ; SWCLK low
         DELAY 4
-        LDI   R6, 0x01
-        IN_P  R6, R6
+        IN_P  R6, UIO, 0x01
         XOR   R3, R3, R6
-        LDI   R7, r0
-        JMPA  R7, R6, EQZ
+        BR    EQ, R6, 0, r0
         OR    R2, R2, R1
 r0:     OUT_I 1, 0x02           ; SWCLK high: the target moves to the next bit
         DELAY 4
         ADD   R1, R1, R1
-        LDI   R7, rb
-        JMPA  R7, R1, NEZ
+        BRBIT R1, 8, 0, rb
         RET
