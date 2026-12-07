@@ -14,9 +14,8 @@
 .equ SIO_OUT, 0
 .equ SIO_IN,  2
 
-        LDI   R6, 0x00          ; N = 8 clocks per bit
-        LDI   R7, 0x08
-        RATE  R6, R7
+        PINOWN R6, UIO, CLAIM, 0x0F   ; v3: claim the four SPI pins (all pins are free after reset)
+        RATE  8                 ; N = 8 clocks per bit
         OUT_I 1, 0x08           ; CS high (idle)
         OUT_I 0, 0x03           ; SIO out and SCK driven low; pin 2 stays an input
         LDI   R1, 0x9F          ; command byte

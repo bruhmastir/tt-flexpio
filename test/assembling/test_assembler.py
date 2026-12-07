@@ -136,7 +136,8 @@ def test_v2_forms():
     assert assemble("IN_P R2, R3") == assemble("IN_P R2, UIO, R3")
     assert assemble("WAIT R1, R2, R3") == assemble("WAIT R1, UIO, R2, R3")
     assert assemble("SHR R1, R2") == assemble("SHR R1, R2, 1")
-    assert assemble("OUT_S R1, 3, 8, MSB, CLK") == assemble("OUT_S R1, 3, 8, MSB, CLK 2")
+    assert assemble("OUT_S R1, 3, 8, MSB, CLK") == assemble("OUT_S R1, 3, 8, MSB, CLK 4")
+    assert assemble("IN_S R1, 3, 8, MSB, CLK") == assemble("IN_S R1, 3, 8, MSB, CLK 2")
 
 
 def test_errors():
