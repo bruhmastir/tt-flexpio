@@ -4,9 +4,8 @@
 .equ TX, 4
 
 ; ---- core 1: transmitter ----
-        LDI   R6, 0x02
-        LDI   R7, 0x09
-        RATE  R6, R7
+        PINOWN R6, UIO, CLAIM, 0x10   ; v3: claim the pin it drives (all pins are free after reset)
+        RATE  521               ; N = 521 clocks per bit (60 MHz / 115200)
         OUT_I 1, 0x10           ; TX idles high
 tx_lp:  RECV  R1, 0             ; wait for a byte from core 0
         OUT_I 0, 0x10           ; start bit

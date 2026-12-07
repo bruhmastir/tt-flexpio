@@ -4,9 +4,8 @@
 
 .equ TX, 0
 
-        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit (60 MHz / 115200)
-        LDI   R7, 0x09
-        RATE  R6, R7
+        PINOWN R6, UIO, CLAIM, 0x01   ; v3: claim the pin it drives (all pins are free after reset)
+        RATE  521               ; N = 521 clocks per bit (60 MHz / 115200)
         OUT_I 1, 0x01           ; TX idles high
         LDI   R1, 0x48          ; 'H'
 

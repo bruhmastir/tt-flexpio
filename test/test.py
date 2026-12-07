@@ -887,3 +887,68 @@ async def test_i2c(dut):
     lows = [w for w in log["low"] if w < I2C_STRETCH]
     assert min(lows) >= 78 and min(log["high"]) >= 36 and max(log["low"]) >= I2C_STRETCH
     assert p["regs"][1] == 0x3C and p["regs"][6] == 0
+
+
+@cocotb.test()
+async def test_uart_tx(dut):
+    """test_program.asm: 'H' forever at 115200 on uio0; frame period 10 bits."""
+    h = await setup(dut)
+    await h.load(0, assemble_file("test_program.asm"))
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 0, tx, stop))   # from before the start: the first edge is a start bit
+    await h.run(1)
+    await ClockCycles(dut.clk, int(45 * UART_BIT))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    assert len(frames) >= 4 and all(f[2] == 0x48 and f[1] == "0" and f[3] == "1" for f in frames)
+    assert worst_edge(tx, frames) <= 0.02
+    gaps = [b[0] - a[0] for a, b in zip(frames, frames[1:])]
+    assert min(gaps) >= 9.98 * UART_BIT and max(gaps) <= 10.5 * UART_BIT
+
+
+@cocotb.test()
+async def test_uart_full_duplex(dut):
+    """uart_full_duplex_rx.asm on core 0 (RX uio1) SENDs each byte to uart_full_duplex_tx.asm on
+    core 1 (TX uio4). Bytes back to back, some 2 % fast and slow; all must come out in order."""
+    h = await setup(dut)
+    h.set_uio_bit(1, 1)
+    await h.load(0, assemble_file("uart_full_duplex_rx.asm"))
+    await h.load(1, assemble_file("uart_full_duplex_tx.asm"))
+    await h.run(3)
+    await ClockCycles(dut.clk, 50)
+    sends = [(0x55, 1.00), (0x00, 1.00), (0xFF, 1.00), (0xA5, 0.98), (0x3C, 0.98), (0xC3, 0.98),
+             (0x81, 1.02), (0x7E, 1.02)]
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 4, tx, stop))
+    for byte, speed in sends:
+        await uart_send(dut, 1, byte, UART_BIT * speed)
+    await ClockCycles(dut.clk, int(25 * UART_BIT))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    assert [f[2] for f in frames] == [b for b, _ in sends]
+    assert all(f[1] == "0" and f[3] == "1" for f in frames)
+    assert worst_edge(tx, frames) <= 0.02
+
+
+@cocotb.test()
+async def test_uart_upper(dut):
+    """uart_full_duplex_rx.asm on core 0, uart_upper_tx.asm on core 1 (TX uio0): upper-case echo."""
+    h = await setup(dut)
+    h.set_uio_bit(1, 1)
+    await h.load(0, assemble_file("uart_full_duplex_rx.asm"))
+    await h.load(1, assemble_file("uart_upper_tx.asm"))
+    await h.run(3)
+    await ClockCycles(dut.clk, 50)
+    text = b"Hi, az@[`{ OK!"
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 0, tx, stop))
+    for i, byte in enumerate(text):
+        await uart_send(dut, 1, byte, UART_BIT * (0.98 if i % 3 == 0 else 1.0))
+    await ClockCycles(dut.clk, int(25 * UART_BIT))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    assert bytes(f[2] for f in frames) == text.upper()
+    assert all(f[3] == "1" for f in frames)
