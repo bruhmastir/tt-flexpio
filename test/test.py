@@ -9,6 +9,7 @@
 
 import os
 import random
+import re
 import sys
 
 import cocotb
@@ -1043,3 +1044,63 @@ async def test_ps2_rx(dut):
     b = await h.read_dmem(0x100, 10)
     words = [b[i] | (b[i + 1] << 8) for i in range(0, 10, 2)]
     assert words == [4, 0x001C, 0x00F0, 0x021C, 0x045A], [hex(x) for x in words]
+
+
+
+CLK_NS = 10          # simulation clock period (ns)
+IR_MHZ = 0.5         # the NEC decoder is assembled for a 5 MHz clock in simulation (12x fewer cycles)
+
+
+def assemble_for_mhz(name, pad_name, mhz, overhead):
+    """Assemble a timed example for another clock: its `.equ pad_name` becomes mhz - overhead."""
+    with open(os.path.join(ASM_DIR, name)) as f:
+        src = f.read()
+    src, n = re.subn(rf"(\.equ\s+{pad_name}\s*,\s*)\d+", rf"\g<1>{mhz - overhead}", src, flags=re.I)
+    assert n == 1, f"{pad_name} not found in {name}"
+    return assemble(src)
+
+
+async def nec_send(h, raw=None, repeat=False, noise=False):
+    us = lambda t: Timer(round(t * IR_MHZ * CLK_NS * 1000), unit="ps")  # noqa: E731
+
+    async def mark(t):
+        h.set_uio_bit(0, 0)
+        await us(t)
+        h.set_uio_bit(0, 1)
+
+    if noise:
+        await mark(800)
+        await us(5000)
+        return
+    await mark(9000)
+    await us(2250 if repeat else 4500)
+    if not repeat:
+        for b in raw:
+            for k in range(8):
+                await mark(562.5)
+                await us(1687.5 if (b >> k) & 1 else 562.5)
+    await mark(562.5)
+    await us(20000)
+
+
+@cocotb.test()
+async def test_nec_ir(dut):
+    """nec_ir.asm: two frames (one with a failed command check), a repeat code and noise; the host
+    reads the result from the data memory while the core keeps running."""
+    h = await setup(dut)
+    h.set_uio(0x01)
+    await h.load(0, assemble_for_mhz("nec_ir.asm", "T10_PAD", round(10 * IR_MHZ), 2))
+    await h.run(1)
+    await ClockCycles(dut.clk, 20)
+
+    async def result():
+        b = await h.read_dmem(0x100, 6)
+        return [b[i] | (b[i + 1] << 8) for i in (0, 2, 4)]
+
+    await nec_send(h, [0x04, 0xFB, 0x08, 0xF7])
+    assert await result() == [0x0008, 0x0004, 1]
+    await nec_send(h, repeat=True)
+    await nec_send(h, noise=True)
+    await nec_send(h, [0x9A, 0x65, 0x5C, 0xA2])       # ~0x5C = 0xA3: the command check fails
+    assert await result() == [0x025C, 0x009A, 2]
+    assert await h.read_dmem(0x108, 4) == [0x9A, 0x65, 0x5C, 0xA2]

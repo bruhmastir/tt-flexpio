@@ -393,7 +393,9 @@ def _encode(no, op, args, symbols):
                     err("only one index register")
                 ra = reg(term)
             else:
-                base = num(term, 0, 1023, "base")
+                base += num(term, 0, 1023, "base")
+        if base > 1023:
+            err(f"base {base} out of range 0..1023")
         if inc and ra == 0:
             err("+ needs an index register")
         return word(base_op, (reg(args[0]) << RD) | (ra << RA) | (base << 5) | (inc << 4) | (w << 3))
