@@ -19,6 +19,7 @@ PROJECT_SOURCES += program_counter.v
 PROJECT_SOURCES += serial_unit.v
 PROJECT_SOURCES += pins.v
 PROJECT_SOURCES += imem.v
+PROJECT_SOURCES += tie.v
 PROJECT_SOURCES += dmem.v
 PROJECT_SOURCES += host.v
 PROJECT_SOURCES += mailbox.v

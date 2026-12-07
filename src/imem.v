@@ -46,14 +46,16 @@ module imem #(
 	wire [31:0] dout_a;
 	assign fetch_data = fwd_q ? fwd_d : dout_a;
 
+	wire lo, hi;     // shared tie cells for the unused macro pins (tie.v)
+	tie u_tie (.lo(lo), .hi(hi));
 	RM_IHPSG13_2P_512x32_c2_bm_bist u_sram (
-		.A_CLK(clk), .A_MEN(1'b1), .A_WEN(1'b0), .A_REN(1'b1), .A_ADDR(fetch_addr),
-		.A_DIN(32'd0), .A_DLY(1'b1), .A_DOUT(dout_a), .A_BM(32'd0),
-		.A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
-		.A_BIST_REN(1'b0), .A_BIST_ADDR(9'd0), .A_BIST_DIN(32'd0), .A_BIST_BM(32'd0),
-		.B_CLK(clk), .B_MEN(1'b1), .B_WEN(b_we), .B_REN(1'b0), .B_ADDR(b_addr),
-		.B_DIN(b_din), .B_DLY(1'b1), .B_DOUT(rd_data), .B_BM(32'hFFFFFFFF),
-		.B_BIST_CLK(1'b0), .B_BIST_EN(1'b0), .B_BIST_MEN(1'b0), .B_BIST_WEN(1'b0),
-		.B_BIST_REN(1'b0), .B_BIST_ADDR(9'd0), .B_BIST_DIN(32'd0), .B_BIST_BM(32'd0)
+		.A_CLK(clk), .A_MEN(hi), .A_WEN(lo), .A_REN(hi), .A_ADDR(fetch_addr),
+		.A_DIN({32{lo}}), .A_DLY(hi), .A_DOUT(dout_a), .A_BM({32{lo}}),
+		.A_BIST_CLK(lo), .A_BIST_EN(lo), .A_BIST_MEN(lo), .A_BIST_WEN(lo),
+		.A_BIST_REN(lo), .A_BIST_ADDR({9{lo}}), .A_BIST_DIN({32{lo}}), .A_BIST_BM({32{lo}}),
+		.B_CLK(clk), .B_MEN(hi), .B_WEN(b_we), .B_REN(lo), .B_ADDR(b_addr),
+		.B_DIN(b_din), .B_DLY(hi), .B_DOUT(rd_data), .B_BM({32{hi}}),
+		.B_BIST_CLK(lo), .B_BIST_EN(lo), .B_BIST_MEN(lo), .B_BIST_WEN(lo),
+		.B_BIST_REN(lo), .B_BIST_ADDR({9{lo}}), .B_BIST_DIN({32{lo}}), .B_BIST_BM({32{lo}})
 	);
 endmodule

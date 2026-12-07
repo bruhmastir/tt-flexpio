@@ -14,10 +14,11 @@ cover: smtbmc z3
 
 [script]
 read -formal -DSYNTHESIS sram32_stub.v
-read -formal imem.v imem_fv.sv
+read -formal tie.v imem.v imem_fv.sv
 prep -top imem_fv
 
 [files]
 ../src/imem.v
+../src/tie.v
 sram32_stub.v
 imem_fv.sv

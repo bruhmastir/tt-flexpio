@@ -28,6 +28,7 @@ project:
     - "serial_unit.v"
     - "pins.v"
     - "imem.v"
+    - "tie.v"
     - "dmem.v"
     - "host.v"
     - "mailbox.v"

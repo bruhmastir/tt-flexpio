@@ -87,27 +87,29 @@ module dmem #(
 	wire [15:0] hq = sh ? qb : qa;
 	assign host_rdata = hhi ? hq[15:8] : hq[7:0];
 
+	wire lo, hi;     // shared tie cells for the unused macro pins (tie.v)
+	tie u_tie (.lo(lo), .hi(hi));
 	generate if (AW == 11) begin : g_2k
 		RM_IHPSG13_2P_1024x16_c2_bm_bist u_sram (
-			.A_CLK(clk), .A_MEN(1'b1), .A_WEN(a_wen), .A_REN(a_ren), .A_ADDR(a_addr),
-			.A_DIN(a_din), .A_DLY(1'b1), .A_DOUT(qa), .A_BM(a_bm),
-			.A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
-			.A_BIST_REN(1'b0), .A_BIST_ADDR({WA{1'b0}}), .A_BIST_DIN(16'd0), .A_BIST_BM(16'd0),
-			.B_CLK(clk), .B_MEN(1'b1), .B_WEN(b_wen), .B_REN(b_ren), .B_ADDR(b_addr),
-			.B_DIN(b_din), .B_DLY(1'b1), .B_DOUT(qb), .B_BM(b_bm),
-			.B_BIST_CLK(1'b0), .B_BIST_EN(1'b0), .B_BIST_MEN(1'b0), .B_BIST_WEN(1'b0),
-			.B_BIST_REN(1'b0), .B_BIST_ADDR({WA{1'b0}}), .B_BIST_DIN(16'd0), .B_BIST_BM(16'd0)
+			.A_CLK(clk), .A_MEN(hi), .A_WEN(a_wen), .A_REN(a_ren), .A_ADDR(a_addr),
+			.A_DIN(a_din), .A_DLY(hi), .A_DOUT(qa), .A_BM(a_bm),
+			.A_BIST_CLK(lo), .A_BIST_EN(lo), .A_BIST_MEN(lo), .A_BIST_WEN(lo),
+			.A_BIST_REN(lo), .A_BIST_ADDR({WA{lo}}), .A_BIST_DIN({16{lo}}), .A_BIST_BM({16{lo}}),
+			.B_CLK(clk), .B_MEN(hi), .B_WEN(b_wen), .B_REN(b_ren), .B_ADDR(b_addr),
+			.B_DIN(b_din), .B_DLY(hi), .B_DOUT(qb), .B_BM(b_bm),
+			.B_BIST_CLK(lo), .B_BIST_EN(lo), .B_BIST_MEN(lo), .B_BIST_WEN(lo),
+			.B_BIST_REN(lo), .B_BIST_ADDR({WA{lo}}), .B_BIST_DIN({16{lo}}), .B_BIST_BM({16{lo}})
 		);
 	end else begin : g_1k
 		RM_IHPSG13_2P_512x16_c2_bm_bist u_sram (
-			.A_CLK(clk), .A_MEN(1'b1), .A_WEN(a_wen), .A_REN(a_ren), .A_ADDR(a_addr),
-			.A_DIN(a_din), .A_DLY(1'b1), .A_DOUT(qa), .A_BM(a_bm),
-			.A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0),
-			.A_BIST_REN(1'b0), .A_BIST_ADDR({WA{1'b0}}), .A_BIST_DIN(16'd0), .A_BIST_BM(16'd0),
-			.B_CLK(clk), .B_MEN(1'b1), .B_WEN(b_wen), .B_REN(b_ren), .B_ADDR(b_addr),
-			.B_DIN(b_din), .B_DLY(1'b1), .B_DOUT(qb), .B_BM(b_bm),
-			.B_BIST_CLK(1'b0), .B_BIST_EN(1'b0), .B_BIST_MEN(1'b0), .B_BIST_WEN(1'b0),
-			.B_BIST_REN(1'b0), .B_BIST_ADDR({WA{1'b0}}), .B_BIST_DIN(16'd0), .B_BIST_BM(16'd0)
+			.A_CLK(clk), .A_MEN(hi), .A_WEN(a_wen), .A_REN(a_ren), .A_ADDR(a_addr),
+			.A_DIN(a_din), .A_DLY(hi), .A_DOUT(qa), .A_BM(a_bm),
+			.A_BIST_CLK(lo), .A_BIST_EN(lo), .A_BIST_MEN(lo), .A_BIST_WEN(lo),
+			.A_BIST_REN(lo), .A_BIST_ADDR({WA{lo}}), .A_BIST_DIN({16{lo}}), .A_BIST_BM({16{lo}}),
+			.B_CLK(clk), .B_MEN(hi), .B_WEN(b_wen), .B_REN(b_ren), .B_ADDR(b_addr),
+			.B_DIN(b_din), .B_DLY(hi), .B_DOUT(qb), .B_BM(b_bm),
+			.B_BIST_CLK(lo), .B_BIST_EN(lo), .B_BIST_MEN(lo), .B_BIST_WEN(lo),
+			.B_BIST_REN(lo), .B_BIST_ADDR({WA{lo}}), .B_BIST_DIN({16{lo}}), .B_BIST_BM({16{lo}})
 		);
 	end endgenerate
 endmodule

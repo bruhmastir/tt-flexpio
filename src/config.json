@@ -90,6 +90,9 @@
     "u_dmem.g_1k.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
+  "//ties": "One shared tie-low / tie-high cell per macro (src/tie.v) instead of one per unused pin (2026-12-07: about 600 tie cells crowded the pin edges). Keep the shared nets: no tie fanout repair.",
+  "VERILOG_DEFINES": ["FLEXPIO_TIE_CELLS"],
+  "DESIGN_REPAIR_TIE_FANOUT": 0,
   "//every_other": "Off: the extra array pairs run full height through the logic and cost routing on the only upper vertical layer (Metal4).",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "//pdn_violations": "pdngen checks the macros' power before ExtendPowerStripes connects them; LVS and the IR-drop report are the check.",
