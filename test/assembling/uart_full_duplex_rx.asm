@@ -18,15 +18,11 @@
 .equ TX, 4
 
 ; ---- core 0: receiver ----
-        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit
-        LDI   R7, 0x09
-        RATE  R6, R7
-        LDI   R4, 0x00          ; WAIT pattern: RX = 0 ...
-        LDI   R5, 0x02          ; ... looking only at pin 1
-rx_lp:  WAIT  R4, R5            ; start bit
+        RATE  521               ; N = 521 clocks per bit (60 MHz / 115200)
+rx_lp:  WAIT  UIO, 0x00, 0x02   ; start bit: RX (pin 1) low (v3: immediate pattern and mask)
         DELAY 519               ; skip the start bit
         IN_S  R1, RX, 8         ; 8 data bits, each sampled mid-bit
-        WAIT  R5, R5            ; RX high again (stop bit): with a slow sender IN_S ends while the
+        WAIT  UIO, 0x02, 0x02   ; RX high again (stop bit): with a slow sender IN_S ends while the
                                 ; last data bit is still on the line, and a 0 there is no start bit
         SEND  1, R1             ; to the transmitter (stalls only if 2 bytes are already queued)
         JMP   rx_lp

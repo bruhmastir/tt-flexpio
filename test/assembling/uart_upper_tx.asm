@@ -6,22 +6,20 @@
 ; core 1) and both cores enabled.
 ;
 ; Timing: start bit = OUT_I + DELAY 519 + OUT_S setup = 521 cycles, as in the bridge. The stop bit
-; is OUT_I + DELAY 518 + JMP + RECV + the case test (5 or 6 cycles): 527 or 528 cycles, a little
+; is OUT_I + DELAY 518 + JMP + RECV + the case test (4 or 5 cycles in v3: SUB + BR, + SUB): 526 or 527 cycles, a little
 ; long, which a UART receiver accepts (the next start bit just comes later).
 
 .equ TX, 0
 
-        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit
-        LDI   R7, 0x09
-        RATE  R6, R7
+        PINOWN R6, UIO, CLAIM, 0x01   ; v3: claim the pin it drives (all pins are free after reset)
+        RATE  521               ; N = 521 clocks per bit (60 MHz / 115200)
         LDI   R2, 0x61          ; 'a'
         LDI   R3, 26            ; letters in a-z
         LDI   R4, 0x20          ; 'a' - 'A'
         OUT_I 1, 0x01           ; TX idles high
 tx_lp:  RECV  R1, 0             ; wait for a byte from core 0
         SUB   R5, R1, R2        ; R5 < 26 (unsigned) only for a-z
-        LDI   R7, send
-        JMPB  R7, R5, R3, GE    ; not a lower-case letter: send it as it is
+        BR    GE, R5, R3, send  ; not a lower-case letter: send it as it is (v3: one BR, no LDI)
         SUB   R1, R1, R4
 send:   OUT_I 0, 0x01           ; start bit
         DELAY 519
