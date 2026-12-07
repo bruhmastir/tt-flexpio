@@ -1,77 +1,48 @@
-; FlexPIO example: low-speed USB packet builder, core 1 (page 1).
-; See usb_ls_tx.asm for core 0's line coder.
-; Builds a DATA0 packet with payload FC FF 48 and its CRC16 (polynomial 0x8005, start FFFF,
-; inverted at the end), then queues SYNC, PID, payload and CRC for core 0.
-; There is no shift-right instruction, so the CRC runs non-reflected (shifting left) over the
-; bits in the order they are sent, LSB first; then each CRC byte is inverted and bit-reversed,
-; because core 0 sends bytes LSB first and the CRC goes out from bit 15 down.
+; FlexPIO example: low-speed USB packet builder, core 1. See usb_ls_tx.asm for core 0's line coder.
+; v3: the host writes the packet into the data memory while both cores run, then sets GO:
+;   GO  (word 0x000): nonzero = a packet is ready; the core sets it back to 0 once every byte is
+;                     queued for core 0, so the host knows it may write the next packet
+;   PID (0x002), LEN (0x003, 0-8), PAY (0x004 ...): the payload bytes
+; The core computes the CRC16 (CRC-16/USB: reflected polynomial 0xA001, start FFFF, inverted at
+; the end) with SHR and XOR on 16-bit registers, then queues SYNC, PID, payload and CRC (low byte
+; first) for core 0, which sends every byte LSB first.
 ;
-; R1 byte  R2 bit mask  R3:R4 CRC  R5 R6 scratch  R7 jump target
+; R1 byte  R2 bits left  R3 CRC  R4 index  R5 length  R7 = 0xA001
 
-        LDI   R3, 0xFF
-        LDI   R4, 0xFF
-        LDI   R1, 0xFC
-        CALL  crc8
-        LDI   R1, 0xFF
-        CALL  crc8
-        LDI   R1, 0x48
-        CALL  crc8
-        NOT   R1, R3
-        CALL  rev
-        MOV   R3, R5            ; first CRC byte
-        NOT   R1, R4
-        CALL  rev
-        MOV   R4, R5            ; second CRC byte
+        .equ  GO,  0x000
+        .equ  PID, 0x002
+        .equ  LEN, 0x003
+        .equ  PAY, 0x004
 
+        LDI   R7, 0xA001
+wait:   LOAD.W R1, [GO]
+        BR    EQ, R1, 0, wait
+        LOAD  R5, [LEN]
+        LDI   R3, 0xFFFF
+        LDI   R4, 0
+        BR    EQ, R5, 0, crcdone
+cloop:  LOAD  R1, [PAY + R4]+
+        XOR   R3, R3, R1
+        LDI   R2, 8
+cbit:   BRBIT R3, 0, 0, c0      ; LSB 0: just shift
+        SHR   R3, R3, 1
+        XOR   R3, R3, R7
+        JMP   cnext
+c0:     SHR   R3, R3, 1
+cnext:  DJNZ  R2, cbit
+        BR    LT, R4, R5, cloop
+crcdone: NOT  R3, R3
         LDI   R1, 0x80          ; SYNC
         SEND  0, R1
-        LDI   R1, 0xC3          ; PID: DATA0
+        LOAD  R1, [PID]
         SEND  0, R1
-        LDI   R1, 0xFC
+        LDI   R4, 0
+        BR    EQ, R5, 0, sendcrc
+sloop:  LOAD  R1, [PAY + R4]+
         SEND  0, R1
-        LDI   R1, 0xFF
-        SEND  0, R1
-        LDI   R1, 0x48
-        SEND  0, R1
-        SEND  0, R3
-        SEND  0, R4
-done:   JMP   done
-
-; CRC16 of the byte in R1, LSB first, into R3:R4
-crc8:   LDI   R2, 1
-cbit:   AND   R5, R1, R2
-        LDI   R6, 0
-        LDI   R7, c0
-        JMPA  R7, R5, EQZ
-        LDI   R6, 0x80
-c0:     XOR   R6, R6, R3        ; bit 7 = data bit XOR CRC bit 15
-        ADD   R3, R3, R3        ; CRC <<= 1
-        LDI   R7, c1
-        JMPA  R7, R4, BIT0 7
-        LDI   R5, 1
-        OR    R3, R3, R5        ; carry from the low byte
-c1:     ADD   R4, R4, R4
-        LDI   R7, c2
-        JMPA  R7, R6, BIT0 7
-        LDI   R5, 0x80          ; CRC ^= 0x8005
-        XOR   R3, R3, R5
-        LDI   R5, 0x05
-        XOR   R4, R4, R5
-c2:     ADD   R2, R2, R2
-        LDI   R7, cbit
-        JMPA  R7, R2, NEZ
-        RET
-
-; R5 = R1 with its bits reversed
-rev:    LDI   R5, 0
-        LDI   R2, 1
-rbit:   ADD   R5, R5, R5
-        AND   R6, R1, R2
-        LDI   R7, r0
-        JMPA  R7, R6, EQZ
-        LDI   R6, 1
-        OR    R5, R5, R6
-r0:     ADD   R2, R2, R2
-        LDI   R7, rbit
-        JMPA  R7, R2, NEZ
-        RET
+        BR    LT, R4, R5, sloop
+sendcrc: SEND 0, R3             ; CRC low byte (core 0 sends bits 7:0)
+        SWAP  R3, R3
+        SEND  0, R3             ; CRC high byte
+        STORE.W R0, [GO]
+        JMP   wait
