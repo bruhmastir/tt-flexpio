@@ -14,7 +14,8 @@ import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, Timer
+from cocotb.triggers import ClockCycles, Edge, First, Timer
+from cocotb.utils import get_sim_time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "assembling"))
@@ -1171,3 +1172,118 @@ async def test_swd_read(dut):
         b = await h.read_dmem(0x100, 4)
         assert b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24 == idcode
         h.set_uio_bit(0, 0)
+
+
+
+SIM_MHZ = 12                  # the 1-Wire examples are assembled for a 12 MHz clock in simulation
+US_NS = SIM_MHZ * CLK_NS      # one microsecond in simulation time
+
+
+def crc8_maxim(data):
+    crc = 0
+    for b in data:
+        for _ in range(8):
+            mix = (crc ^ b) & 1
+            crc >>= 1
+            if mix:
+                crc ^= 0x8C
+            b >>= 1
+    return crc
+
+
+async def onewire_device(h, rom, log, present=True):
+    """1-Wire device answering Read ROM (ported unchanged from the v2 tests)."""
+    dut = h.dut
+    pull = [False]
+    log.update(high_driven=0, lows=[], cmd=None)
+
+    def line_update():
+        m = h.pad_bit(0)
+        log["high_driven"] += m == "1"
+        h.set_uio_bit(0, 0 if (m == "0" or pull[0]) else 1)
+
+    async def change():
+        await First(Edge(dut.uio_oe), Edge(dut.uio_out))
+        line_update()
+
+    async def master_low():
+        while h.pad_bit(0) != "0":
+            await change()
+        return get_sim_time("ns")
+
+    async def master_release():
+        while h.pad_bit(0) == "0":
+            await change()
+        return get_sim_time("ns")
+
+    line_update()
+    t0 = await master_low()
+    log["reset_us"] = (await master_release() - t0) / US_NS
+    if present:
+        await Timer(30 * US_NS, unit="ns")
+        pull[0] = True
+        line_update()
+        await Timer(120 * US_NS, unit="ns")
+        pull[0] = False
+        line_update()
+    cmd = 0
+    for k in range(8):
+        t0 = await master_low()
+        low = (await master_release() - t0) / US_NS
+        log["lows"].append(low)
+        cmd |= (low < 15) << k
+    log["cmd"] = cmd
+    for b in [(rom[i // 8] >> (i % 8)) & 1 for i in range(64)]:
+        await master_low()
+        if not b:
+            pull[0] = True
+            line_update()
+            await Timer(30 * US_NS, unit="ns")
+            pull[0] = False
+            line_update()
+        await master_release()
+    log["done"] = True
+
+
+@cocotb.test()
+async def test_onewire(dut):
+    h = await setup(dut)
+    rom = [0x28, 0xA2, 0x5C, 0x7E, 0x0B, 0x00, 0x00]
+    rom.append(crc8_maxim(rom))
+    assert crc8_maxim([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00]) == 0xA2
+    await h.load(0, assemble_for_mhz("onewire_rom.asm", "US_PAD", SIM_MHZ, 2))
+    log = {}
+    dev = cocotb.start_soon(onewire_device(h, rom, log))
+    await h.run(1)
+    for _ in range(100):
+        await ClockCycles(dut.clk, SIM_MHZ * 100)
+        if log.get("done"):
+            break
+    await ClockCycles(dut.clk, SIM_MHZ * 100)
+    dev.cancel()
+    assert log.get("done") and log["high_driven"] == 0 and log["reset_us"] >= 480 and log["cmd"] == 0x33
+    assert all((1 <= t <= 15) or (60 <= t <= 120) for t in log["lows"])
+    assert await h.read_dmem(0x100, 9) == rom + [0]
+
+
+@cocotb.test()
+async def test_onewire_no_device(dut):
+    """Nothing on the bus: presence = 1, and no slot after the reset pulse."""
+    h = await setup(dut)
+    await h.load(0, assemble_for_mhz("onewire_rom.asm", "US_PAD", SIM_MHZ, 2))
+    lows = []
+
+    async def watch():
+        while True:
+            await First(Edge(dut.uio_oe), Edge(dut.uio_out))
+            m = h.pad_bit(0)
+            h.set_uio_bit(0, 0 if m == "0" else 1)
+            if m == "0":
+                lows.append(get_sim_time("ns"))
+    h.set_uio_bit(0, 1)
+    w = cocotb.start_soon(watch())
+    await h.run(1)
+    await ClockCycles(dut.clk, SIM_MHZ * 3000)
+    w.cancel()
+    assert len(lows) == 1
+    assert await h.read_dmem(0x108, 1) == [1]
