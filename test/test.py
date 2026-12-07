@@ -952,3 +952,94 @@ async def test_uart_upper(dut):
     frames = uart_decode(tx)
     assert bytes(f[2] for f in frames) == text.upper()
     assert all(f[3] == "1" for f in frames)
+
+
+WS2812_BYTES = [0xFF, 0x00, 0x80, 0x12, 0x34, 0x56, 0xA5, 0x5A, 0x0F]
+
+
+def ws2812_frames(line):
+    rises = [t for t in range(1, len(line)) if line[t] == "1" and line[t - 1] != "1"]
+    frames, cur = [], [rises[0]] if rises else []
+    for a, b in zip(rises, rises[1:]):
+        if b - a > 1000:
+            frames.append((cur, b - a))
+            cur = []
+        cur.append(b)
+    out = []
+    for r, gap in frames:
+        widths = [next(k for k in range(t, len(line)) if line[k] != "1") - t for t in r]
+        bits = [int(w == 48) for w in widths]
+        out.append(dict(rises=r, gap=gap, widths=widths,
+                        bytes=[sum(bits[8 * i + k] << (7 - k) for k in range(8)) for i in range(len(bits) // 8)]))
+    return out
+
+
+@cocotb.test()
+async def test_ws2812(dut):
+    """ws2812.asm: exact 75-cycle bits with 24/48-cycle pulses; the host changes the colours while
+    the core runs, and the next frame shows them."""
+    h = await setup(dut)
+    await h.write_dmem(0, [len(WS2812_BYTES), 0] + WS2812_BYTES)
+    await h.load(0, assemble_file("ws2812.asm"))
+    line, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 0, line, stop))
+    await h.run(1)
+    await ClockCycles(dut.clk, 72 * 75 + 3800)
+    new = [0x01, 0x02, 0x03]
+    await h.write_dmem(0, [3, 0] + new)               # one LED now, while the core runs
+    await ClockCycles(dut.clk, 2 * (72 * 75 + 3800))
+    stop[0] = True
+    await rec
+    frames = ws2812_frames(line)
+    assert len(frames) >= 2
+    for f in frames:
+        r = f["rises"]
+        assert all(b - a == 75 for a, b in zip(r, r[1:])), "bit period"
+        assert all(w in (24, 48) for w in f["widths"]), "pulse widths"
+        assert f["gap"] - f["widths"][-1] > 3000, "reset low > 50 us"
+    assert frames[0]["bytes"] == WS2812_BYTES
+    assert frames[-1]["bytes"] == new
+
+
+
+async def ps2_send(h, byte, half=100, parity_ok=True, stop=1):
+    par = 1 ^ (bin(byte).count("1") & 1)
+    if not parity_ok:
+        par ^= 1
+    for b in [0] + [(byte >> k) & 1 for k in range(8)] + [par, stop]:
+        h.set_uio_bit(0, b)
+        await ClockCycles(h.dut.clk, half // 2)
+        h.set_uio_bit(1, 0)
+        await ClockCycles(h.dut.clk, half)
+        h.set_uio_bit(1, 1)
+        await ClockCycles(h.dut.clk, half // 2)
+    h.set_uio_bit(0, 1)
+    await ClockCycles(h.dut.clk, 4 * half)
+
+
+@cocotb.test()
+async def test_ps2_rx(dut):
+    """ps2_rx.asm: frames with good and bad parity and stop bits; the chip never drives a line; the
+    host reads the frames from the data memory while the core runs."""
+    h = await setup(dut)
+    h.set_uio(0x03)
+    await h.write_dmem(0x100, [0, 0])
+    await h.load(0, assemble_file("ps2_rx.asm"))
+    await h.run(1)
+    driven, stop = [], [False]
+
+    async def watch():
+        while not stop[0]:
+            await ClockCycles(dut.clk, 1)
+            if int(dut.uio_oe.value) & 3:
+                driven.append(1)
+    w = cocotb.start_soon(watch())
+    await ClockCycles(dut.clk, 20)
+    for byte, pok, stp in [(0x1C, True, 1), (0xF0, True, 1), (0x1C, False, 1), (0x5A, True, 0)]:
+        await ps2_send(h, byte, parity_ok=pok, stop=stp)
+    stop[0] = True
+    await w
+    assert not driven
+    b = await h.read_dmem(0x100, 10)
+    words = [b[i] | (b[i + 1] << 8) for i in range(0, 10, 2)]
+    assert words == [4, 0x001C, 0x00F0, 0x021C, 0x045A], [hex(x) for x in words]
