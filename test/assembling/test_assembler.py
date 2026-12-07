@@ -1,162 +1,160 @@
 #!/usr/bin/env python3
-"""Self-check for the assembler: the hand-assembled programs from test/test.py, written as assembly,
-must give exactly the same words. Run: python3 test_assembler.py   (or: pytest test_assembler.py)"""
+"""Self-check for the v3 assembler: programs written in assembly must give exactly the words that
+the hand encoders below build from the spec's field tables, and the v2 forms that are kept must
+mean the same thing. Run: python3 test_assembler.py   (or: pytest test_assembler.py)"""
 
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 
 from assembler import AsmError, assemble  # noqa: E402
 
-LOADER_A = """
-    LDI   R4, 0xA5
-    LDI   R1, 0x0F
-    OUT_P R4, R1          ; pins 3:0 = 0101
-    DELAY 1024
-    LDI   R4, 0x5A
-    OUT_P R4, R1
-end: JMP  end
+
+# ---- hand encodings from the spec's field tables (copied from test/step0/gen.py on v3-step0) ----
+def ldi(rd, imm):      return (0b100000<<26)|(rd<<19)|(imm&0xFFFF)
+def alui(op, rd, ra, imm): return (0b100011<<26)|(rd<<19)|(ra<<15)|((imm&0x7FF)<<4)|op
+def alu(op, rd, ra, rb):   return (0b100010<<26)|(rd<<19)|(ra<<15)|(rb<<11)|op
+def djnz(ra, t):       return (0b110111<<26)|(ra<<17)|t
+def jmp(t):            return (0b110000<<26)|t
+def bri(c, ra, imm, t):return (0b110101<<26)|(c<<21)|(ra<<17)|(imm<<9)|t
+def br(c, ra, rb, t):  return (0b110100<<26)|(c<<21)|(ra<<17)|(rb<<13)|t
+def brbit(ra, n, v, t):return (0b110110<<26)|(v<<21)|(ra<<17)|(n<<13)|t
+def load(rd, ra, base, w=0, inc=0):  return (0b010100<<26)|(rd<<19)|(ra<<15)|(base<<5)|(inc<<4)|(w<<3)
+def store(rs, ra, base, w=0, inc=0): return (0b010101<<26)|(rs<<19)|(ra<<15)|(base<<5)|(inc<<4)|(w<<3)
+def cstore(core, raddr, rhi, rlo):   return (0b011101<<26)|(rhi<<19)|(raddr<<15)|(rlo<<11)|(core<<8)
+def out(ra):           return (0b000011<<26)|(ra<<15)
+EQ,NE,LT,GE=0,1,2,3
+
+c0 = [
+ ldi(6, 0x5A),            # 0
+ ldi(1, 5),               # 1  loop count
+ ldi(2, 0),               # 2
+ alui(0, 2, 2, 3),        # 3  R2 += 3
+ djnz(1, 3),              # 4
+ ldi(7, 0x1234),          # 5
+ store(7, 0, 0x100, w=1), # 6  word 0x1234 at 0x100
+ store(2, 0, 0x101),      # 7  byte 15 at 0x101 (high byte of that word)
+ load(3, 0, 0x101),       # 8  R3 = 15 (same-core forward / readback)
+ alu(9, 8, 3, 0),         # 9  R8 = ~R3
+ alui(0xB, 9, 3, 0),      # 10 R9 = BREV(15) = 0xF000
+ brbit(9, 15, 1, 13),     # 11 taken
+ out(0),                  # 12 (skipped)
+ store(2, 0, 0x002),      # 13 flag for core 1: byte 15 at 2
+ jmp(20),                 # 14
+]
+c0 += [0]*(20-len(c0)) + [jmp(20)]      # 20: spin until core 1 patches it
+c1 = [
+ ldi(5, 2),               # 0
+ load(4, 5, 0),           # 1  R4 = byte at 2
+ bri(NE, 4, 15, 1),       # 2  wait for core 0
+ load(10, 0, 0x100, w=1), # 3  R10 = 0x0F34 (byte 0x101 overwritten by 15)
+ ldi(11, 0x0F34),         # 4
+ br(NE, 10, 11, 4),       # 5  hang on mismatch (spins at 4-5)
+ out(4),                  # 6  uio = 15
+ ldi(12, 20),             # 7  patch core 0 word 20 = OUT R6, word 21 = JMP 21
+ ldi(13, (out(6)>>16)&0xFFFF), ldi(14, out(6)&0xFFFF),   # 8, 9
+ ldi(15, 21),             # 10
+ ldi(1, (jmp(21)>>16)&0xFFFF), ldi(2, jmp(21)&0xFFFF),   # 11, 12
+ cstore(0, 15, 1, 2),     # 13 word 21 first
+ cstore(0, 12, 13, 14),   # 14 then word 20
+ jmp(15),                 # 15
+]
+c0[10] = alu(0xB, 9, 3, 0)   # gen.py used the immediate form for BREV; unary ops ignore the operand, the assembler emits the register form
+
+STEP0_C0 = """
+        LDI   R6, 0x5A
+        LDI   R1, 5
+        LDI   R2, 0
+loop:   ADD   R2, R2, 3
+        DJNZ  R1, loop
+        LDI   R7, 0x1234
+        STORE.W R7, [0x100]
+        STORE R2, [0x101]
+        LOAD  R3, [0x101]
+        NOT   R8, R3
+        BREV  R9, R3
+        BRBIT R9, 15, 1, skip
+        OUT_P R0, UIO, R0
+skip:   STORE R2, [2]
+        JMP   20
+.org 20
+        JMP   20
 """
 
-DEBUG = """
-        LDI  R1, 5
-        LDI  R2, 3
-        ADD  R3, R1, R2
-        SUB  R4, R1, R2
-        AND  R5, R1, R2
-        OR   R6, R1, R2
-        XOR  R7, R1, R2
-        CALL sub1
-park:   JMP  park
-        NOT  R7, R1
-sub1:   CALL sub2
-        RET
-sub2:   DELAY 1024
-        RET
-"""
-
-HALT_ADD = """
-        LDI   R1, 0x0F
-        LDI   R5, 0
-        DELAY 1024
-        ADD   R5, R5, R1
-park:   JMP   park
-"""
-
-SERIAL = """
-.equ DATA, 0
-.equ RX,   2
-        LDI   R6, 0
-        LDI   R7, 8
-        RATE  R6, R7
-        LDI   R1, 0xA5
-        OUT_I 0, 0b1011
-        OUT_S R1, DATA, 8
-        OUT_S R1, DATA, 8, MSB, CLK
-        LDI   R2, 0x16
-        OUT_S R2, DATA, 5, MSB, CLK
-        IN_S  R3, RX, 8
-        IN_S  R4, RX, 5, MSB, CLK
-park:   JMP   park
-"""
-
-SERIAL_SLOW = """
-        LDI   R6, 0
-        LDI   R7, 0
-        RATE  R6, R7
-        OUT_I 0, 0x01
-        LDI   R1, 1
-        OUT_S R1, 0, 1
-park:   JMP   park
+STEP0_C1 = """
+        LDI   R5, 2
+poll:   LOAD  R4, [R5]
+        BR    NE, R4, 15, poll
+        LOAD.W R10, [0x100]
+check:  LDI   R11, 0x0F34
+        BR    NE, R10, R11, check
+        OUT_P R4, UIO, R0
+        LDI   R12, 20
+        LDI   R13, 0x0C03         ; OUT_P R6 (as the stand-in OUT R6), high half
+        LDI   R14, 0x0000
+        LDI   R15, 21
+        LDI   R1, 0xC000
+        LDI   R2, 21
+        CSTORE 0, R15, R1, R2
+        CSTORE 0, R12, R13, R14
+here:   JMP   here
 """
 
 
-def check_same(name, src, expected):
-    got = assemble(src)
-    assert got == expected, f"{name}:\n  got      {[f'{w:04X}' for w in got]}\n  expected {[f'{w:04X}' for w in expected]}"
+def test_step0_programs():
+    got0 = assemble(STEP0_C0)
+    got1 = assemble(STEP0_C1)
+    # gen.py's OUT stand-in is OUT_P with the value in Ra and no mask: same opcode and Ra field
+    assert got0 == c0, [f"{i}: {a:08x} {b:08x}" for i, (a, b) in enumerate(zip(got0, c0)) if a != b]
+    assert got1 == c1, [f"{i}: {a:08x} {b:08x}" for i, (a, b) in enumerate(zip(got1, c1)) if a != b]
 
 
-def test_matches_hand_assembled():
-    import test as t  # test/test.py
-    check_same("loader A", LOADER_A, t.PROG_LOADER_A)
-    check_same("debug", DEBUG, t.PROG_DEBUG)
-    check_same("halt add", HALT_ADD, t.PROG_HALT_ADD)
-    check_same("serial", SERIAL, t.PROG_SERIAL)
-    check_same("serial slow", SERIAL_SLOW, t.PROG_SERIAL_SLOW)
+def test_fields():
+    w = assemble("OUT_S R3, UO2, 16, MSB, CLK UIO5, CPHA SIDE 2")[0]
+    assert w >> 26 == 0b000111 and (w >> 23) & 7 == 0b110
+    assert (w >> 19) & 15 == 3 and (w >> 14) & 31 == 10 and (w >> 9) & 31 == 5
+    assert (w >> 5) & 15 == 0 and w & 31 == 0b01011
+    w = assemble("PINOWN R2, UO, FREE, 0x7F")[0]
+    assert w >> 26 == 0b000101 and (w >> 19) & 15 == 2 and (w >> 7) & 255 == 0x7F and (w >> 5) & 1 and (w >> 4) & 1 and w & 3 == 1
+    w = assemble("WAIT UI, 0x10, 0x30, R9")[0]
+    assert w >> 26 == 0b010001 and (w >> 19) & 15 == 9 and (w >> 11) & 255 == 0x10 and (w >> 3) & 255 == 0x30 and (w >> 2) & 1 and w & 3 == 2
+    w = assemble("SUB R1, R2, -1")[0]
+    assert w >> 26 == 0b100011 and (w >> 4) & 0x7FF == 0x7FF and w & 15 == 1
+    w = assemble("LOAD.W R1, [0x3FE + R4]+")[0]
+    assert (w >> 5) & 0x3FF == 0x3FE and (w >> 15) & 15 == 4 and (w >> 4) & 1 and (w >> 3) & 1
+    assert assemble("DELAY 65536")[0] & 0xFFFF == 0xFFFF and assemble("DELAY 0") == []
+    assert assemble("RATE 65536")[0] & 0xFFFF == 0
 
 
-def test_other_encodings():
-    # one of each remaining form, checked against the field layout by hand
-    assert assemble("IN_P R3, R1") == [0x0B20]            # 00001 011 001 000 00
-    assert assemble("MOV R2, R5") == [0x8AA0]             # 10001 010 101 000 00
-    assert assemble("WAIT R1, R2") == [0x4028]            # 01000 000 001 010 00
-    assert assemble("OUT_P R4, R1, Z") == [0x2E84]        # mode 11
-    assert assemble("OUT_P R4, R1, ZERO") == [0x2C84]     # mode 10
-    assert assemble("OUT_I 1, 0x0F") == [0x390F]
-    assert assemble("JMPA R7, R1, EQZ") == [0xE720]       # 11100 111 001 000 00
-    assert assemble("JMPA R7, R1, BIT0 5") == [0xE737]    # bit 5, cond 11
-    assert assemble("JMPB R6, R1, R2, GE") == [0xEE2B]    # 11101 110 001 010 11
-    assert assemble("PINOWN R2, R3") == [0x304C]          # 00110 000 010 011 00
-    assert assemble("STORE R1, R2, R4") == [0x6950]       # 01101 001 010 100 00
-    assert assemble("SEND 1, R3") == [0x7160]             # 01110 001 011 000 00
-    assert assemble("RECV R5, 1") == [0x7D20]             # 01111 101 001 000 00
-    assert assemble("MBOX R7, IN") == [0x5700]            # 01010 111 000 000 00
-    assert assemble("MBOX R7, OUT") == [0x5701]           # 01010 111 000 000 01
-    assert assemble("PAGE CODE, 1") == [0x5801]           # 01011 0 00 0000000 1
-    assert assemble("PAGE DATA, 0") == [0x5C00]           # 01011 1 00 0000000 0
-    assert assemble("NOP") == [0x0000]
-    assert assemble("RET") == [0xC800]
-
-
-def test_delay_rule():
-    assert assemble("DELAY 1") == [0x4800]                # 1 cycle = K 0
-    assert assemble("DELAY 2048") == [0x4FFF]
-    # DELAY 0 emits nothing, and labels after it must not shift
-    assert assemble("DELAY 0\nx: JMP x") == [0xD000]
-    assert assemble("a: DELAY 0\nb: JMP b\nJMP a") == [0xD000, 0xD000]
-
-
-def test_labels_forward_and_ldi():
-    assert assemble("JMP fwd\nNOP\nfwd: NOP") == [0xD002, 0x0000, 0x0000]
-    assert assemble("LDI R7, tgt\nNOP\ntgt: NOP") == [0x8702, 0x0000, 0x0000]
-
-
-def expect_error(src, fragment):
-    try:
-        assemble(src)
-    except AsmError as e:
-        assert fragment in str(e), f"error '{e}' does not mention '{fragment}'"
-        return
-    raise AssertionError(f"no error for: {src!r}")
+def test_v2_forms():
+    # same meaning as v2: uio group, one level for every masked pin, shift by 1, CLK on pin - 1
+    assert assemble("OUT_I 1, 0b1011, Z") == assemble("OUT_I UIO, 0b1011, 0b1011, Z")
+    assert assemble("OUT_I 0, 0b1011") == assemble("OUT_I UIO, 0, 0b1011")
+    assert assemble("OUT_P R4, R1") == assemble("OUT_P R4, UIO, R1")
+    assert assemble("IN_P R2, R3") == assemble("IN_P R2, UIO, R3")
+    assert assemble("WAIT R1, R2, R3") == assemble("WAIT R1, UIO, R2, R3")
+    assert assemble("SHR R1, R2") == assemble("SHR R1, R2, 1")
+    assert assemble("OUT_S R1, 3, 8, MSB, CLK") == assemble("OUT_S R1, 3, 8, MSB, CLK 2")
 
 
 def test_errors():
-    expect_error("FOO R1", "unknown instruction")
-    expect_error("LDI R8, 1", "not a register")
-    expect_error("LDI R1, 256", "out of range")
-    expect_error("DELAY 2049", "out of range")
-    expect_error("OUT_S R1, 0, 9", "out of range")
-    expect_error("OUT_S R1, 0, 8, FAST", "unknown flag")
-    expect_error("JMP nowhere", "not a number or known name")
-    expect_error("a: NOP\na: NOP", "defined twice")
-    expect_error("ADD R1, R2", "expected 3 operand")
-    expect_error("NOP\n" * 257, "holds 256")
-    expect_error("NOP\nNOP\n.org 1", "must be between")
-    w = assemble("JMP far\n.org 200\nfar: JMP far")
-    assert len(w) == 201 and w[0] == 0xD0C8 and w[1:200] == [0] * 199 and w[200] == 0xD0C8, w[:2]
-    expect_error("NOP\nLDI R1", "line 2")
-    expect_error("SEND 8, R1", "out of range")
-    expect_error("RECV R1, R2", "not a number")
-    expect_error("MBOX R1, BOTH", "unknown direction")
-    expect_error("PAGE CODE, 2", "out of range")
-    expect_error("PAGE STACK, 0", "unknown page kind")
+    for src, frag in (("PAGE CODE, 1", "v2 instruction"), ("JMPA R1, R2, EQZ", "v2 instruction"),
+                      ("RATE R1, R2", "RATE Rn"), ("PINOWN R1, R2", "CLAIM|FREE"),
+                      ("PUSH R1", "deferred"), ("LDI R16, 1", "R0-R15"), ("JMP 512", "out of range"),
+                      ("LOAD R1, R2, L", "operand"), ("ADD R1, R2, 1024", "out of range"),
+                      ("NOP SIDE 4", "0..3"), (".org 513", ".org")):
+        try:
+            assemble(src)
+        except AsmError as e:
+            assert frag in str(e), (src, str(e))
+        else:
+            raise AssertionError(f"no error for {src!r}")
 
 
 if __name__ == "__main__":
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in tests:
-        fn()
-        print(f"PASS  {fn.__name__}")
-    print("ALL PASS")
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
