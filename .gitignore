@@ -15,3 +15,5 @@ test/gate_level_netlist.v
 tt/
 __pycache__/
 test/step0/
+formal/dmem/
+formal/dmem_*/

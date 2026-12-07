@@ -10,27 +10,33 @@
 ;   which sees the pad as it was 2 cycles earlier: cycle 781 = 1.5 bits = middle of data bit 0.
 ;   Each later bit is sampled 521 cycles after the previous one, so every bit is read mid-bit.
 ;
+; v3: the program claims its two uio pins first (all pins are free after reset), the bit period is
+; one RATE immediate, and the start-bit WAIT takes its pattern and mask as immediates. The cycle
+; counts are unchanged from v2. Each received byte is also stored in the data memory at RXBUF + n
+; (n = R2, wrapping at 256), so the host can read the bytes with READ_DMEM while the core runs.
+;
 ; Limit: one core does one thing at a time, so while it echoes a byte it is not listening.
 ; The sender must leave about one frame of idle time between bytes (fine for typing in a terminal).
 
 .equ TX, 0
 .equ RX, 1
+.equ RXBUF, 0x300
 
-        LDI   R6, 0x02          ; N = 0x0209 = 521 clocks per bit
-        LDI   R7, 0x09
-        RATE  R6, R7
-        LDI   R4, 0x00          ; WAIT pattern: RX = 0 ...
-        LDI   R5, 0x02          ; ... looking only at pin 1
+        PINOWN R3, UIO, CLAIM, 0x03   ; TX and RX
+        RATE  521               ; 521 clocks per bit
+        LDI   R2, 0             ; bytes received
         OUT_I 1, 0x01           ; TX idles high
 
-loop:   WAIT  R4, R5            ; start bit: wait for RX low
+loop:   WAIT  UIO, 0x00, 0x02   ; start bit: wait for RX low
         DELAY 519               ; skip the start bit (see timing above)
         IN_S  R1, RX, 8         ; 8 data bits, LSB first, each sampled mid-bit
                                 ; IN_S ends half a bit into the stop bit: RX is high again
 
-        OUT_I 0, 0x01           ; echo: start bit (OUT_I + DELAY 519 + OUT_S setup = 521 cycles)
-        DELAY 519
-        OUT_S R1, TX, 8
-        OUT_I 1, 0x01           ; stop bit: OUT_I (1) + DELAY (518) + JMP (2) = 521 cycles, then WAIT keeps TX high while idle
+        OUT_I 0, 0x01           ; echo: start bit (OUT_I + STORE + DELAY 518 + OUT_S setup = 521 cycles)
+        STORE R1, [RXBUF + R2]+ ; keep the byte for the host (R2 += 1)
         DELAY 518
+        OUT_S R1, TX, 8
+        OUT_I 1, 0x01           ; stop bit: OUT_I (1) + AND (1) + DELAY (517) + JMP (2) = 521 cycles, then WAIT keeps TX high while idle
+        AND   R2, R2, 0xFF      ; wrap the buffer index
+        DELAY 517
         JMP   loop
