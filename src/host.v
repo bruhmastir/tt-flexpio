@@ -53,7 +53,7 @@ module host #(
 	// Data memory
 	output wire        dm_rd,
 	output reg         dm_wr,
-	output wire [9:0]  dm_addr,
+	output wire [10:0] dm_addr,
 	output reg  [7:0]  dm_wdata,
 	input  wire        dm_ack,
 	input  wire [7:0]  dm_rdata,
@@ -85,14 +85,14 @@ module host #(
 	// ---- transaction state ----
 	reg [7:0]  cmd;
 	reg [5:0]  idx;          // bytes received in this transaction (saturates at 63)
-	reg [9:0]  addr;
+	reg [10:0] addr;
 	reg [7:0]  creg;         // config register / PEEK byte index / argument byte
 	reg [1:0]  wsub;         // WRITE_IMEM: bytes of the current word
 	reg        tcore;        // WRITE_IMEM / PEEK: core
 	reg        r_pend, r_buf_v, r_marked;
 	reg [7:0]  r_buf;
 	reg       dm_rd_q;          // a READ_DMEM read was acked last cycle: its byte is on dm_rdata
-	reg [9:0] dm_waddr;
+	reg [10:0] dm_waddr;
 	reg [31:0] im_acc;          // WRITE_IMEM: the word being received
 	reg [7:0]  flags;        // sticky: per core 3i collision, 3i+1 pin fault, 3i+2 write-protect; 7 overrun
 
@@ -111,7 +111,7 @@ module host #(
 
 	// ---- byte processing (combinational: the next state after rx_byte, and the next byte to send) ----
 	reg [7:0]  n_cmd, n_creg, tx_next;
-	reg [9:0]  n_addr;
+	reg [10:0] n_addr;
 	reg [1:0]  n_wsub;
 	reg        n_tcore, n_rpend, n_marked, take_buf, act_halt, act_run, act_restart, act_cfg_w;
 	reg        n_imw, n_dmw, ovr;
@@ -134,24 +134,24 @@ module host #(
 				end
 				C_WIMEM: begin
 					if (idx == 6'd1) n_tcore = rx_byte[0];
-					else if (idx == 6'd2) n_addr = {rx_byte[1:0], addr[7:0]};
-					else if (idx == 6'd3) n_addr = {addr[9:8], rx_byte};
+					else if (idx == 6'd2) n_addr = {rx_byte[2:0], addr[7:0]};
+					else if (idx == 6'd3) n_addr = {addr[10:8], rx_byte};
 					else begin
 						n_wsub = wsub + 2'd1;
 						if (wsub == 2'd3) begin
 							n_imw = 1'b1;
-							n_addr = addr + 10'd1;
+							n_addr = addr + 11'd1;
 						end
 					end
 				end
 				C_WDMEM, C_RDMEM: begin
-					if (idx == 6'd1) n_addr = {rx_byte[1:0], addr[7:0]};
+					if (idx == 6'd1) n_addr = {rx_byte[2:0], addr[7:0]};
 					else if (idx == 6'd2) begin
-						n_addr = {addr[9:8], rx_byte};
+						n_addr = {addr[10:8], rx_byte};
 						if (cmd == C_RDMEM) n_rpend = 1'b1;          // fetch the first byte
 					end else if (cmd == C_WDMEM) begin
 						n_dmw = 1'b1;
-						n_addr = addr + 10'd1;
+						n_addr = addr + 11'd1;
 					end
 					if (cmd == C_RDMEM && idx >= 6'd2) begin
 						// the byte after this one: wait byte, marker, or data
@@ -162,7 +162,7 @@ module host #(
 							tx_next = r_buf_v ? r_buf : 8'hFF;
 							ovr = !r_buf_v;
 							take_buf = 1'b1;
-							n_addr = (idx == 6'd2) ? n_addr : addr + 10'd1;
+							n_addr = (idx == 6'd2) ? n_addr : addr + 11'd1;
 							n_rpend = 1'b1;
 						end
 					end
@@ -247,8 +247,8 @@ module host #(
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
 			cs_q <= 1'b1; sck_q <= 1'b0; bitn <= 3'd0; rx <= 8'd0; tx <= 8'd0;
-			dm_waddr <= 10'd0; im_acc <= 32'd0;
-			cmd <= 8'd0; idx <= 6'd0; addr <= 10'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
+			dm_waddr <= 11'd0; im_acc <= 32'd0;
+			cmd <= 8'd0; idx <= 6'd0; addr <= 11'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
 			r_pend <= 1'b0; r_buf_v <= 1'b0; r_marked <= 1'b0; r_buf <= 8'd0;
 			flags <= 8'd0; halted <= 2'b11; ss_base <= 10'd0;
 			im_wr <= 1'b0; im_core <= 1'b0; im_addr <= 9'd0; im_data <= 32'd0;

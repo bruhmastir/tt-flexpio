@@ -35,4 +35,8 @@ module tb ();
       .rst_n  (rst_n)     // not reset
   );
 
+`ifdef DM_AW
+  defparam flexpio.DM_AW = `DM_AW;   // make DM_AW=11: 2 KB data memory
+`endif
+
 endmodule

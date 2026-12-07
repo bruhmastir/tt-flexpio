@@ -15,10 +15,10 @@
 module dmem_fv (
 	input wire        clk,
 	input wire [1:0]  rd, wr, word,
-	input wire [19:0] addr,
+	input wire [21:0] addr,
 	input wire [31:0] wdata,
 	input wire        host_rd, host_wr,
-	input wire [9:0]  host_addr,
+	input wire [10:0] host_addr,
 	input wire [7:0]  host_wdata
 );
 	reg init = 1'b1;
@@ -38,7 +38,7 @@ module dmem_fv (
 		assume (!(rd[0] && wr[0]) && !(rd[1] && wr[1]));   // a core reads or writes, never both
 		assume (!(host_rd && host_wr));
 		// 8 bytes (4 words) are enough: see sram_stub.v
-		assume (addr[9:3] == 0 && addr[19:13] == 0 && host_addr[9:3] == 0);
+		assume (addr[10:3] == 0 && addr[21:14] == 0 && host_addr[10:3] == 0);
 		if (init) assume (rd == 0 && wr == 0 && !host_rd && !host_wr);
 	end
 
@@ -49,10 +49,10 @@ module dmem_fv (
 	function [7:0] lane(input [15:0] d, input [9:0] a, input w);
 		lane = w ? (fa[0] ? d[15:8] : d[7:0]) : d[7:0];
 	endfunction
-	wire [9:0] a0 = addr[9:0], a1 = addr[19:10];
+	wire [9:0] a0 = addr[9:0], a1 = addr[20:11];
 	wire w0 = wr[0] && covers(a0, word[0]);
 	wire w1 = wr[1] && covers(a1, word[1]);
-	wire hw = host_ack && host_wr && host_addr == fa;
+	wire hw = host_ack && host_wr && host_addr[9:0] == fa;
 	wire [7:0] v0 = lane(wdata[15:0], a0, word[0]);
 	wire [7:0] v1 = lane(wdata[31:16], a1, word[1]);
 
@@ -69,7 +69,7 @@ module dmem_fv (
 	always @(posedge clk) begin
 		r0_q <= rd[0] && covers(a0, word[0]) && (known || w0 || w1 || hw);
 		r1_q <= rd[1] && covers(a1, word[1]) && (known || w0 || w1 || hw);
-		rh_q <= host_ack && host_rd && host_addr == fa && (known || w0 || w1 || hw);
+		rh_q <= host_ack && host_rd && host_addr[9:0] == fa && (known || w0 || w1 || hw);
 		r0_hi <= fa[0]; r1_hi <= fa[0]; r0_w <= word[0]; r1_w <= word[1];
 	end
 	// dmem returns, for a byte read, the word containing it (the core picks the byte): check that

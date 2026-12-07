@@ -10,7 +10,9 @@
 // Every input passes through a 2-flop synchroniser; uo and uio are registered at the pads.
 `default_nettype none
 
-module tt_um_bruhmastir_flexpio (
+module tt_um_bruhmastir_flexpio #(
+	parameter DM_AW = 10   // data memory: 10 = 1 KB (2P_512x16), 11 = 2 KB (2P_1024x16)
+) (
 	input  wire [7:0] ui_in,
 	output wire [7:0] uo_out,
 	input  wire [7:0] uio_in,
@@ -43,7 +45,7 @@ module tt_um_bruhmastir_flexpio (
 	wire [17:0] cs_addr;
 	wire [63:0] cs_data;
 	wire [1:0]  dm_rd, dm_wr, dm_word;
-	wire [19:0] dm_addr;
+	wire [21:0] dm_addr;
 	wire [31:0] dm_wdata, dm_rdata;
 	wire [1:0]  out_we, ss_we, own_we, own_free;
 	wire [3:0]  out_g, out_mode, ss_val, own_g;
@@ -68,7 +70,7 @@ module tt_um_bruhmastir_flexpio (
 			.clk(clk), .rst_n(rst_n), .halted(halted[c]), .restart(restart[c]),
 			.fetch_addr(fetch_addr[c*9 +: 9]), .instr(instr[c*32 +: 32]),
 			.cs_we(cs_we[c]), .cs_core(cs_core[c*3 +: 3]), .cs_addr(cs_addr[c*9 +: 9]), .cs_data(cs_data[c*32 +: 32]),
-			.dm_rd(dm_rd[c]), .dm_wr(dm_wr[c]), .dm_addr(dm_addr[c*10 +: 10]), .dm_word(dm_word[c]),
+			.dm_rd(dm_rd[c]), .dm_wr(dm_wr[c]), .dm_addr(dm_addr[c*11 +: 11]), .dm_word(dm_word[c]),
 			.dm_wdata(dm_wdata[c*16 +: 16]), .dm_rdata(dm_rdata[c*16 +: 16]),
 			.pins_in(pins_in),
 			.out_we(out_we[c]), .out_g(out_g[c*2 +: 2]), .out_val(out_val[c*8 +: 8]), .out_mask(out_mask[c*8 +: 8]),
@@ -104,10 +106,10 @@ module tt_um_bruhmastir_flexpio (
 
 	// ---- shared data memory (flat macro name u_dmem.u_sram) ----
 	wire        h_dm_rd, h_dm_wr, h_dm_ack;
-	wire [9:0]  h_dm_addr;
+	wire [10:0] h_dm_addr;
 	wire [7:0]  h_dm_wdata, h_dm_rdata;
 	wire [1:0]  dm_coll;
-	dmem u_dmem (
+	dmem #(.AW(DM_AW)) u_dmem (
 		.clk(clk), .rst_n(rst_n), .rd(dm_rd), .wr(dm_wr), .addr(dm_addr), .word(dm_word),
 		.wdata(dm_wdata), .rdata(dm_rdata), .collision(dm_coll),
 		.host_rd(h_dm_rd), .host_wr(h_dm_wr), .host_addr(h_dm_addr), .host_wdata(h_dm_wdata),

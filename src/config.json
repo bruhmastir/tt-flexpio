@@ -66,7 +66,7 @@
     },
     "RM_IHPSG13_2P_512x16_c2_bm_bist": {
       "instances": {
-        "u_dmem.u_sram": { "location": [158.24, 3.78], "orientation": "FS" }
+        "u_dmem.g_1k.u_sram": { "location": [158.24, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_2P_512x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_2P_512x16_c2_bm_bist.lef"],
@@ -84,8 +84,8 @@
     "u_imem0.u_sram VPWR VGND VDDARRAY! VSS!",
     "u_imem1.u_sram VPWR VGND VDD! VSS!",
     "u_imem1.u_sram VPWR VGND VDDARRAY! VSS!",
-    "u_dmem.u_sram VPWR VGND VDD! VSS!",
-    "u_dmem.u_sram VPWR VGND VDDARRAY! VSS!"
+    "u_dmem.g_1k.u_sram VPWR VGND VDD! VSS!",
+    "u_dmem.g_1k.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,

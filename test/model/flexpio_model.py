@@ -162,9 +162,10 @@ class Core:
 
 
 class Chip:
-    def __init__(self, num_cores=2):
+    def __init__(self, num_cores=2, dmem_bytes=1024):
         self.imem = [[0] * 512 for _ in range(num_cores)]
-        self.dmem = bytearray(1024)
+        self.dmem = bytearray(dmem_bytes)
+        self.dm_mask = dmem_bytes - 1
         self.pins = Pins()
         self.cores = [Core(self, i) for i in range(num_cores)]
         self.queues = {(s, d): [] for s in range(num_cores) for d in range(num_cores)}
@@ -177,7 +178,7 @@ class Chip:
 
     def write_dmem(self, addr, data):
         for i, b in enumerate(data):
-            self.dmem[(addr + i) & 1023] = b & 0xFF
+            self.dmem[(addr + i) & self.dm_mask] = b & 0xFF
 
     def set_owner(self, g, i, core):
         self.pins.owner[g][i] = core
@@ -279,7 +280,7 @@ class Chip:
         elif name in ("LOAD", "STORE"):
             base, inc, word = bits(w, 14, 5), bits(w, 4, 4), bits(w, 3, 3)
             idx = c.rd(ra)
-            a = (base + idx) & 1023
+            a = (base + idx) & self.dm_mask
             if word:
                 a &= ~1
             if inc:
