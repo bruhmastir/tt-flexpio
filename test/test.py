@@ -1561,3 +1561,105 @@ async def test_selftest(dut):
         assert {r: p["regs"][r] for r in SELFTEST_REGS} == SELFTEST_REGS, (core, p["regs"])
         await h.halt(1 << core)
     assert (await h.read_cfg(0x06))[0] == 0, "no flags"
+
+
+# ---------------------------------------------------------------- the board host script, simulated
+# test/host/flexpio_host.py runs in a thread through cocotb's bridge/resume; its Board is replaced
+# by FakeBoard, which writes ui_in and reads uo_out with a few clocks per pin change.
+from cocotb.task import bridge, resume  # noqa: E402
+
+
+def fake_board(dut):
+    @resume
+    async def settle(n=3):
+        await ClockCycles(dut.clk, n)
+
+    class FakeTime:
+        @staticmethod
+        def sleep_ms(n):
+            settle(200)
+
+        @staticmethod
+        def sleep_us(n):
+            settle(6)
+
+    class FakeBoard:
+        def ui(self, v):
+            dut.ui_in.value = v
+            settle()
+
+        def uo(self):
+            return int(dut.uo_out.value)
+
+    return FakeBoard, FakeTime
+
+
+@cocotb.test()
+async def test_host_script(dut):
+    import tempfile
+    sys.path.insert(0, os.path.join(HERE, "host"))
+    import flexpio_host
+    from assembler import to_hex
+    await setup(dut)
+    FakeBoard, FakeTime = fake_board(dut)
+    flexpio_host.time = FakeTime
+    assert flexpio_host.SELFTEST == assemble_file("selftest.asm")
+    assert flexpio_host.SELFTEST_PARK == label_addr("selftest.asm", "park")
+    tmp = tempfile.mkdtemp()
+    for name in ["uart_tx_host", "usb_ls_tx", "usb_ls_packet"]:
+        with open(os.path.join(tmp, name + ".hex"), "w") as f:
+            f.write(to_hex(assemble_file(name + ".asm")))
+    cwd = os.getcwd()
+    os.chdir(tmp)
+    try:
+        fp = await bridge(lambda: flexpio_host.FlexPIO(FakeBoard()))()
+        bad = await bridge(lambda: fp.check_all(["uart_tx_host", "missing"]))()
+        assert [n for n, _ in bad] == ["missing"], bad
+
+        # UART text from the host
+        await bridge(lambda: (fp.write_dmem(0, [0, 0]), fp.run_one("uart_tx_host")))()
+        tx, stop = [], [False]
+        rec = cocotb.start_soon(record(dut, 0, tx, stop))
+        await bridge(lambda: fp.uart_send("OK"))()
+        await ClockCycles(dut.clk, int(3 * UART_BIT))
+        stop[0] = True
+        await rec
+        assert bytes(f[2] for f in uart_decode(tx)) == b"OK"
+
+        # USB: demo_usb, then another packet from the host
+        cap = cocotb.start_soon(usb_capture(dut, 20000))
+        await bridge(lambda: fp.demo_usb())()
+        got, _, errs = usb_decode(await cap)
+        crc = crc16_usb(bytes([0xFC, 0xFF, 0x48]))
+        assert not errs and got == [0x80, 0xC3, 0xFC, 0xFF, 0x48, crc & 0xFF, crc >> 8]
+        await ClockCycles(dut.clk, 500)
+        cap = cocotb.start_soon(usb_capture(dut, 20000))
+        await bridge(lambda: fp.usb_send(0x4B, [0x12, 0x34]))()
+        got, _, errs = usb_decode(await cap)
+        crc = crc16_usb(bytes([0x12, 0x34]))
+        assert not errs and got == [0x80, 0x4B, 0x12, 0x34, crc & 0xFF, crc >> 8]
+    finally:
+        os.chdir(cwd)
+
+
+@cocotb.test()
+async def test_halt_resume_exact(dut):
+    """A 3000-pass loop (ADD, DJNZ) with HALT / RUN at random moments: every instruction runs
+    exactly once (the formal core check found a resume that ran the halted instruction twice,
+    which would make R1 > 3000 or end the loop early)."""
+    h = await setup(dut)
+    await h.load(0, """
+        LDI  R2, 3000
+loop:   ADD  R1, R1, 1
+        DJNZ R2, loop
+end:    JMP  end
+    """)
+    rng = random.Random(7)
+    await h.run(1)
+    for _ in range(16):
+        await ClockCycles(dut.clk, rng.randrange(1, 40))
+        await h.halt(1)
+        await ClockCycles(dut.clk, rng.randrange(1, 4))
+        await h.run(1)
+    p = await wait_pc(h, 0, 3)
+    assert p["regs"][1] == 3000 and p["regs"][2] == 0, p["regs"][1:3]

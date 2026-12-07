@@ -1,0 +1,25 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 18
+cover: mode cover
+cover: depth 14
+
+[engines]
+prove: abc bmc3
+cover: smtbmc z3
+
+[script]
+read -formal -DSYNTHESIS -I. serial_unit.v core.v
+read -formal -I. core_fv.sv
+prep -top core_fv
+setundef -zero
+
+[files]
+../src/flexpio_isa.vh
+../src/serial_unit.v
+../src/core.v
+core_fv.sv

@@ -74,6 +74,14 @@ module core #(
 	output reg  [8:0]  pc_e,
 	output wire [7:0]  status0,       // {halted, stalled, ld2, delay, wait, serial busy, send stall, recv stall}
 	output wire [2:0]  stack_depth
+`ifdef FORMAL
+	,
+	output wire [31:0] f_ir,          // formal only (formal/core_fv.sv): the instruction register,
+	output wire        f_exec,        // an instruction is in execute and the core runs,
+	output wire        f_retire,      // it completes this cycle (a LOAD: its first cycle),
+	output wire        f_take,        // a control instruction takes its jump,
+	output wire        f_advance      // the instruction register loads the memory output
+`endif
 );
 	`include "flexpio_isa.vh"
 
@@ -122,7 +130,7 @@ module core #(
 	wire o_wt     = o_wait || o_waiti;
 
 	// ------------------------------------------------------------------ register file
-	reg  [15:0] rf [1:15];
+	reg  [15:0] rf [0:15];       // rf[0] is never written (R0 reads 0); declared so every index is in range
 	wire [3:0]  ra_i = o_bform ? b_ra : f_ra;
 	wire [3:0]  rb_i = o_bform ? b_rb : f_rb;
 	wire [15:0] ra = (ra_i == 4'd0) ? 16'd0 : rf[ra_i];
@@ -180,7 +188,9 @@ module core #(
 
 	// ------------------------------------------------------------------ stalls
 	// exec: an instruction is in execute and the core runs. finish: it completes this cycle.
-	wire exec = valid_e && run && !ld2;
+	// Not in the resume cycle: that cycle only refetches the instruction (found by formal/core.sby:
+	// without !resume, the instruction completed in the resume cycle and again after the refetch)
+	wire exec = valid_e && run && !ld2 && !resume;
 
 	// DELAY N (field = N - 1): counts down from the field; finishes when the count reaches 0
 	reg         d_active;
@@ -359,9 +369,17 @@ module core #(
 	integer ri;
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
-			for (ri = 1; ri < 16; ri = ri + 1) rf[ri] <= 16'd0;
+			for (ri = 0; ri < 16; ri = ri + 1) rf[ri] <= 16'd0;
 		end else if (wr_en && wr_a != 4'd0) rf[wr_a] <= wr_d;
 	end
+
+`ifdef FORMAL
+	assign f_ir      = ir;
+	assign f_exec    = exec;
+	assign f_retire  = finish || finish_ld1;
+	assign f_take    = take;
+	assign f_advance = advance;
+`endif
 
 	assign status0 = {halted, exec && stalled, ld2, d_stall && exec, w_stall && exec, s_busy,
 	                  exec && o_send && mbox_send_stall, exec && o_recv && mbox_recv_stall};

@@ -4,7 +4,15 @@ You asked me to keep working on the v3 refactor while you slept, make the decisi
 
 ## Summary
 
-*(Filled in at the end of the night.)*
+- **v3 is built and works in simulation.** Branch `v3` (pushed). All 19 example programs pass on it, and the last full suite passed 32 of 32 tests.
+- **Formal checks:** the data memory, the instruction memory and the core all pass, and mutations were caught or explained.
+- **The core formal check found a real bug, now fixed:** after a halt, the instruction a core had stopped at ran twice on resume. The new `test_halt_resume_exact` shows it: 3006 instead of 3000 without the fix.
+- **Biggest decision:** N2, data memory without write buffers. Read it first.
+- **Not done:**
+  - Both GDS runs (step 0 on `v3-step0`, and real v3) were still running when I stopped: check GitHub Actions.
+  - The final full-suite run with the resume fix was still running. The fix commit is tested only by `test_halt_resume_exact` and the formal check.
+  - The docs (`isa.md`, `info.md`, write-up) don't yet reflect decisions N2-N11.
+  - The ISA sheet and real-board testing of `flexpio_host.py` are left for you.
 
 ## How to undo things
 
@@ -24,6 +32,7 @@ To undo just one decision, `git revert <commit>` creates a new commit that remov
 | `e0d5b5b` | Step 1a: frozen encoding (`src/flexpio_isa.vh`) and the v3 assembler |
 | `37f9682` | Step 1b: Python reference model |
 | tag `v3-cp1-rtl-first-pass` (`fe311cb`) | First full v3 RTL: core, memories, SPI host port, pins; 11 tests pass |
+| tag `v3-cp2-examples` (`6f998c3`) | All 19 example programs on v3, each with its device-model test; data-memory formal check |
 
 *(More rows are added as checkpoints are made.)*
 
@@ -79,9 +88,30 @@ Each one says what the options were, what I picked and why, and how hard it is t
 - The 2P macros share one internal column layout (the 512×16 is the 512×32 minus 8 column pairs on each side), so with the data memory offset by 141.44 µm every power column lines up, and one stripe grid (70.72 µm pitch) lands on all three.
 - Power: Tiny Tapeout's own `ExtendPowerStripes` step (the challenge FAQ's fix) replaces our v2 `odb_sram_stripes.py`, which only knew the 512×16.
 
+### N10. Examples: results go to the data memory, inputs come from the host
+- In v2, programs stored results with `STORE` into the instruction memory and the host halted the core to read them through the loader.
+- In v3 every example keeps its results in the **data memory**, at fixed addresses written in its header, and the host reads them with `READ_DMEM` **while the core keeps running**. Where a program needs data (UART text, WS2812 colours, USB packets) the host writes it into the data memory, again without stopping anything.
+- `usb_packet.py` (it generated a program per USB packet) is gone: the host now writes the packet into the data memory.
+- `spi_modes.asm` stays as a firmware (bit-banged) example because it is full duplex; the hardware SPI modes are tested by `test_serial_spi_modes`.
+
+### N11. The board script talks SPI by bit-banging `ui_in`
+- `test/host/flexpio_host.py` is rewritten for the SPI host port. It toggles CS/SCK/SDI through the ttboard SDK's `ui_in` and reads SDO from `uo_out[7]`: slow (tens of kHz) but it needs nothing board-specific.
+- **Faster option for later:** the RP2350's hardware SPI or a PIO program on the same pins (up to 10 MHz). Only `FlexPIO.xfer` would change.
+- **Not tested on a real board** (only through a simulated board in `test_host_script`).
+
+### N12. Formal results
+- `formal/core.sby` (v3, depth 18): mutations caught: a wrong RET target, a wrong CALL return address, broken LOAD timing. Survivors: branch decisions (the harness takes the core's own decision; the random test checks it against the model), and `out_we` on exec instead of finish (equivalent: OUT never stalls).
+- Locally, `aigsmt z3` is needed to replay ABC traces (`core_local.sby`, git-ignored). CI has yices.
+
 ### N9. Old tests and formal checks kept for reference
 - `test/legacy_v2_test.py` (not run) and `formal/legacy_v2/` hold the v2 versions, for porting in step 5. They are deleted once everything is ported.
 
 ## Step log
 
-*(Added as steps finish.)*
+1. **Step 0** (branch `v3-step0`): a minimal two-core design with the three macros, pushed for a GDS run. Result: see "GDS results" below.
+2. **Step 1** (`e0d5b5b`, `37f9682`): encoding frozen in `src/flexpio_isa.vh`; v3 assembler (reads the opcodes from that header, accepts v2 syntax where the meaning is unchanged, rejects the rest with a hint); Python reference model with its own checks.
+3. **Steps 2-4, first pass** (tag `v3-cp1-rtl-first-pass`): the whole v3 chip in RTL. The tests talk to it only through the SPI host port, like the real board.
+4. **Edge cases** (`b9440d5`): same-cycle races between the cores (pin claims, CSTOREs, merged and colliding STOREs), pin faults, host-set owners, the host patching a running core.
+5. **Examples** (tag `v3-cp2-examples`): all 18 v2 examples ported plus a new one (UART text from the host); each runs against its device model from the v2 tests. UART (5 programs), SPI (3), I2C, PS/2, SWD, WS2812, 1-Wire, DS18B20, NEC IR, USB, self-test.
+6. **Formal**: `formal/dmem.sby` (new) passes; `mailbox.sby` passes; the v2 core and imem checks are parked in `formal/legacy_v2/` until they are ported.
+7. **Board script**: rewritten for the SPI port (N11).
