@@ -20,7 +20,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//density": "45 (was 60, 2026-12-07): v3 global routing overflowed on Metal3, the only horizontal signal layer; spread the logic.",
+  "PL_TARGET_DENSITY_PCT": 45,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -126,7 +127,8 @@
   "//": "Absolute die size",
   "FP_SIZING": "absolute",
 
-  "GRT_ALLOW_CONGESTION": 1,
+  "//grt_congestion": "0 (was 1, 2026-12-07): a run that cannot global-route stops there (~1 h) instead of running detailed routing into the 6 h CI limit.",
+  "GRT_ALLOW_CONGESTION": 0,
 
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,

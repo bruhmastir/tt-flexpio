@@ -116,10 +116,19 @@ module core #(
 	reg         wr_en;
 	reg  [3:0]  wr_a;
 	reg  [15:0] wr_d;
+	// The Rd-source port is shared with the host's PEEK (saves a 16:1 x 16 read mux per core): when the
+	// instruction in execute does not read Rd as a source, the port reads dbg_reg and dbg_q captures it.
+	// PEEK holds dbg_reg for a whole SPI byte, and every loop has a branch, so dbg_q catches up.
+	wire        use_rc = run && valid_e && (o_store || o_cstore || o_out_s || o_wt);
+	reg  [15:0] dbg_q;
 	regfile u_rf (
-		.clk(clk), .rst_n(rst_n), .ra_i(ra_i), .rb_i(rb_i), .rc_i(f_rd), .dbg_i(dbg_reg),
-		.ra(ra), .rb(rb), .rc(rc), .dbg(dbg_reg_data), .wr_en(wr_en), .wr_a(wr_a), .wr_d(wr_d)
+		.clk(clk), .rst_n(rst_n), .ra_i(ra_i), .rb_i(rb_i), .rc_i(use_rc ? f_rd : dbg_reg),
+		.ra(ra), .rb(rb), .rc(rc), .wr_en(wr_en), .wr_a(wr_a), .wr_d(wr_d)
 	);
+	always @(posedge clk or negedge rst_n)
+		if (!rst_n)       dbg_q <= 16'd0;
+		else if (!use_rc) dbg_q <= rc;
+	assign dbg_reg_data = dbg_q;
 
 	// ------------------------------------------------------------------ ALU and branch decision
 	wire [15:0] alu_y, dec;
