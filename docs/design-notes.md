@@ -725,6 +725,7 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
   - 2026-12-07, Claude (user asked to rewrite all docs to follow the v3 spec): on a new `v3` branch (the user chose a branch so `dual-core` keeps the v2 docs as the fallback), rewrote `README.md`, `docs/isa.md`, `docs/info.md`, `docs/demo.md` and the `info.yaml` description and pinout for v3, and updated `docs/writeup-draft.md` (architecture, design decisions, limits, physical design). Each says v3 is the target design and not built yet (the user's choice). Marked `docs/how-it-works-6b.md` as v2 only. RTL, tests and examples unchanged.
   - 2026-12-07, Claude (user asked for the v3 spec after a judge-style review of the project against the competition rules): wrote the "v3: 32-bit ISA, host port, separate data memory" spec draft from the user's decisions (32-bit ISA, immediate branches, ALU immediates, side-set, no debug mode on the pins, 512 words per core with a host port, a separate 1024-word data memory) and Claude's proposals (SPI target host port with commands, pin groups, shared byte-wide data memory with host cycle stealing, host FIFOs, the encoding, the build order and the list of decisions still open). Nothing built.
   - 2026-12-07, Claude (the FlexPIO session passed on the user's decisions from its review of the draft): rewrote the v3 spec with them (base and deferred split with reserved encodings and hooks, one `2P_512x32` per core, `CSTORE`, 16 registers, word-level data-memory conflicts with byte merging, SDO after the rising SCK edge, the side-set owner check, an early `LOAD` timing run, the step 0 cell count, the challenge facts), and proposed the open details: `CSTORE` from a register quad, data-memory write buffers for read-during-write, the config register map, the command-byte status, and the pin-owner options when a core halts. Nothing built.
+  - 2026-12-07, Claude (user's answers to Claude's re-judging of the v3 spec): updated the spec for 16-bit registers and their knock-ons (`LDI` 16, 11-bit ALU immediates, `RATE Rn`, word `LOAD`/`STORE`, 1-16-bit serial transfers, `CSTORE` from two registers with side-set back), the helper hooks (`SERMODE`, `CRC`/`CRCRD`, config ranges), the USB-receive and 10BASE-T stretch-goal plan, the per-step verification gate and coverage report, and the accepted review suggestions. Told both PIO core design sessions before and after. Nothing built.
   - 2026-12-07, Claude (the FlexPIO session passed on the user's second round of answers): wrote them into the v3 spec (write buffers with a required formal proof, `WRITE_CFG`/`READ_CFG` in the base, the config map, the command-byte status, `CSTORE` from four free registers with no side-set and a 1-bit core field, the FREE pin owner state with `PINOWN` claim/free and its write-back, all pins free after reset). Proposed: the `CSTORE` and `PINOWN` bit positions, the owner config registers, core 0 winning a same-cycle claim, and the mode and serial-unit fault rules. Nothing built.
   - 2026-12-06, Claude (user asked Claude to do items 3-12 of the second "what else" list): wrote the `WAIT` timeout (`stall_unit.v`, decoder, `pio_core.v`, `serial_unit.v` exposing N - 1) and `LOAD Ra+` RTL, their assembler syntax and tests (4 of 4 RTL mutations caught); the core formal check (`formal/core_fv.sv`, register-file and serial-unit stubs, formal-only outputs in `pio_core.v`; 5 of 7 mutations caught, the other 2 explained) and the formal CI workflow; `test_onewire_no_device` and the no-device stop in `onewire_rom.asm`; `ds18b20_temp.asm` with a DS18B20 model test; `uart_upper_tx.asm` with its test; `selftest.asm`, `check_all`, `tour`, `results` and the DS18B20 helpers in `flexpio_host.py`; updated the write-up draft's facts for v2 (the user's sections left for the user), README, `info.md`, `isa.md`, `demo.md`.
   - 2026-12-06, Claude (user asked Claude to build items 1-9 of the "what else" list): wrote the `LOAD` instruction (decoder, `pio_core.v` load pipeline, `program_counter.v` load cycle) and the unary ALU ops `SHR`/`ROR`/`SWAP` under the `NOT` opcode, the assembler support (`LOAD`, the unary ops, `.word`), `test_load_shift` and `test_load_halt` (halt in every cycle of a load; 3 of 3 mutations caught after the sweep was fixed to halt directly); widened `test_random_programs` to both cores at once with `LOAD`, `STORE`, unary ops and `OUT_P` (pins compared too; 2 of 3 mutations caught, the survivor, the load page taken from the code page, is caught by `test_load_shift`); `test_host_script` (the real `flexpio_host.py` against the simulation through a fake board; 3 of 3 host-script mutations caught); `ws2812.asm`, `onewire_rom.asm`, `nec_ir.asm` with their tests (the NEC test found a real bug in the first draft of the program: it checked for a repeat code too early); the formal checks in `formal/` (mailbox proof, memory bounded check with an SRAM model; 3 of 3 mutations caught in each) and formal-only debug outputs in `mailbox.v`; README, `info.md`, `isa.md`.
@@ -785,7 +786,7 @@ First draft written by Claude on 2026-12-07 from a judge-style review of v2 agai
 3. **Data memory byte writes:** collision detection and forwarding compare word addresses; two cores writing different bytes of one word in the same cycle are merged into one write; the same byte, core 0 wins (details under Memory).
 4. **Host port SDO changes after the rising SCK edge** (details under Host port).
 5. **Instruction memory: one `RM_IHPSG13_2P_512x32_c2_bm_bist` per core**, with `CSTORE` so cores can write code for each other and protocols can be hot-swapped. Rejected: one shared `2P_1024x32`; one `1P_512x32` per core.
-6. **16 registers x 8 bits per core, R0 reads 0** (about 130 more flops per core).
+6. **16 registers per core, R0 reads 0.** Widened to 16 bits by decision 15.
 7. **Side-set on a pin the core does not own** is skipped and sets the sticky pin-fault flag.
 8. **`LOAD` is expected to take 2 cycles.** It is measured in an early GDS run, before the core is built out.
 9. **`OUT_I` with a value per pin** is a v3 highlight for the write-up (the 16-bit ISA had no room for it).
@@ -795,7 +796,7 @@ First draft written by Claude on 2026-12-07 from a judge-style review of v2 agai
     - `WRITE_CFG`/`READ_CFG` in the base;
     - the config register map;
     - the status byte during the command byte.
-12. **`CSTORE` takes four freely chosen registers** ("option A"). It has no side-set field and a 1-bit core field. The four read ports cost about 300 cells per core; accepted for the programmer's freedom. Rejected: a fixed register quad, and the assembler hiding a quad by inserting `MOV`s.
+12. *(Superseded by decision 15: with 16-bit registers `CSTORE` takes two registers.)* **`CSTORE` takes four freely chosen registers** ("option A"). It has no side-set field and a 1-bit core field. The four read ports cost about 300 cells per core; accepted for the programmer's freedom. Rejected: a fixed register quad, and the assembler hiding a quad by inserting `MOV`s.
 13. **Pins have a third owner state, FREE.**
     - `PINOWN` can only claim free pins and only release the core's own pins, and it writes back the mask of pins the core holds.
     - The host can set any owner. All pins are free after reset.
@@ -804,6 +805,21 @@ First draft written by Claude on 2026-12-07 from a judge-style review of v2 agai
     - core 0 wins when both cores claim the same free pin in one cycle;
     - `OUT_P`/`OUT_I` modes apply only to the core's own unselected pins and never fault, and the serial unit faults like side-set;
     - the `PINOWN` encoding as in its table entry.
+15. **Registers are 16 bits** (second review, 2026-12-07). Knock-on changes, all written into the tables below:
+    - `LDI` takes a 16-bit immediate; ALU immediates are 11 bits, sign-extended; shifts take 0-15.
+    - `RATE Rn` takes one register; `DJNZ`, `WAIT` timeouts and mailbox messages are 16 bits.
+    - `LOAD`/`STORE` gain a 16-bit word access, and the index register reaches all 1024 bytes.
+    - Serial transfers are 1-16 bits; `BRBIT` tests bits 0-15.
+    - `CSTORE` takes **two** registers `{Rhi, Rlo}`: no 4th read port (about 300 cells per core saved), and side-set comes back on it.
+    - Pins stay in 8-bit groups, using the low byte of a register.
+16. **Helpers come after the base runs, as drop-ins.** The CRC unit, line coding (NRZI, bit stuffing, Manchester), seamless serial chaining and more cores are built once the base controller is running again. Their opcodes, config registers and RTL hooks are reserved now, so nothing is re-encoded.
+17. **Ethernet and USB receive are planned stretch goals,** to try hard for (see "Stretch goals" below).
+18. **Accepted review suggestions** (2026-12-07):
+    - `READ_IMEM` and `DBG` come first among the deferred features;
+    - tag `v2-dual-core` before the first RTL commit on `v3`;
+    - v3 docs must not reach `main` or the submission link before the RTL matches them;
+    - the RTL stays parameterised by `NUM_CORES`;
+    - verification is treated as crucial: every step has a verification gate (see Verification plan).
 
 ### Fallback and branch
 - Tag the current state `v2-dual-core` before any v3 work. That is the fallback submission and stays hardened, tested and documented.
@@ -823,7 +839,7 @@ The host interface is a command port on 4 fixed pins. Every other pin belongs to
 | `uo[6:0]` | core outputs |
 | `uio[7:0]` | core bidirectional pins (as v2) |
 
-**Pin groups as programs see them.** Registers stay 8 bits, so pins are addressed as three 8-bit groups, chosen by a 2-bit field `G`.
+**Pin groups as programs see them.** Pins are addressed as three 8-bit groups, chosen by a 2-bit field `G`. Registers are 16 bits: pin instructions use the low byte of a register, and `IN_P` zero-extends.
 
 | `G` | Pins | Direction | Notes |
 |---|---|---|---|
@@ -881,7 +897,7 @@ It replaces HALT, the loader pins and the debug view.
 | `0x33` | `STEP` | core | | Deferred. A halted core runs exactly one instruction, with its stalls. Hook: a one-instruction release in the halt logic |
 | `0x40` | `PUSH` | core | in: bytes | Deferred (host FIFOs). Into the core's host-to-core FIFO; a byte that finds it full is dropped and sets `HOST_OVERRUN` |
 | `0x41` | `POP` | core, max count | out: count, then the bytes | Deferred (host FIFOs). Never waits |
-| `0x50` | `PEEK` | core | out: PC (2), R0-R15 (16), status (4), pins (3) | **Base**. The v2 debug view as a read. Not atomic while the core runs; `HALT` first for a consistent snapshot |
+| `0x50` | `PEEK` | core | out: PC (2), R0-R15 (32, high byte first), status (4), pins (3) | **Base**. The v2 debug view as a read. Not atomic while the core runs; `HALT` first for a consistent snapshot |
 | `0x60` | `STATUS` | | out: halted mask, IRQ flags, FIFO levels, sticky flags (4 bytes) | Deferred. Reading clears the IRQ flags. The base reads the flags with `READ_CFG` |
 
 - **After reset** every core is halted and the memories hold random data. The host loads with `WRITE_IMEM` and `WRITE_DMEM`, writes config, then sends `RUN`.
@@ -935,7 +951,7 @@ It replaces HALT, the loader pins and the debug view.
   - **Formal proof required:** no write is ever lost, and every read returns the right byte, with the merge, the buffers, the host stealing cycles and both cores in any order.
 - **Host access** uses the same word-level check: the host waits whenever the other port touches the same word in that cycle, and also while that word has a buffered write pending.
 - **Write protection** (per core, per 256-byte quarter) is deferred. Its config register and fault bit are reserved now.
-- 8 bits wide, matching the registers.
+- **Byte-addressed, with byte and 16-bit word access** (decision 15). A word access uses one macro word, so its address must be even (bit 0 is ignored). A word write is a write of both bytes, so the merge and collision rules above apply byte by byte.
 - Because the memory is shared, one core can build a buffer and the other can send it (USB packet builder and line coder), and the host can fill or read it while both run.
 
 **This answers the USB case.** The host writes each payload into data memory with `WRITE_DMEM` (or later streams it with `PUSH`), and core 1 reads it with `LOAD`. No program is generated or reloaded per packet. The larger instruction memory still matters: it fits a full USB device (receive, handshakes, enumeration) and lets several protocols stay loaded at once, switched by a jump or swapped in with `CSTORE`.
@@ -973,17 +989,18 @@ It replaces HALT, the loader pins and the debug view.
 | `000011` | `OUT_P Rval, G, Rmask [, mode]` | `Ra` = value, `Rb` = mask, mode `[3:2]`, `G` `[1:0]` | As v2, per group | **Base** |
 | `000100` | `OUT_I G, #val, #mask [, mode]` | value `[22:15]`, mask `[14:7]`, mode `[3:2]`, `G` `[1:0]` | Every masked pin gets **its own** bit of the value (v2 had one level for all) | **Base** |
 | `000101` | `PINOWN Rd, G, CLAIM\|FREE, Rmask\|#mask` | `Rd` `[22:19]`, `Ra` = mask `[18:15]`, immediate mask `[14:7]`, immediate `[5]`, `FREE` `[4]`, `G` `[1:0]` | `CLAIM`: pins in the mask that are free or already mine become mine. `FREE`: pins in the mask that are mine become free. Either way, `Rd` = the pins of group G this core holds afterwards | **Base** |
-| `000110` | `IN_S Rd, pin, bits [, flags]` | `Rd`, data pin `[18:14]`, clock pin `[13:9]`, bits `[8:6]` (`000` = 8), flags `[5:0]` | Shift in at the serial rate | **Base** |
+| `000110` | `IN_S Rd, pin, bits [, flags]` | `Rd`, data pin `[18:14]`, clock pin `[13:9]`, bits `[8:5]` (`0000` = 16), flags `[4:0]` | Shift in 1-16 bits at the serial rate | **Base** |
 | `000111` | `OUT_S Rs, pin, bits [, flags]` | as `IN_S`, `Rs` in `[22:19]` | Shift out | **Base** |
-| `001000` | `RATE Rhi, Rlo` | `Ra`, `Rb` | As v2 | **Base** |
+| `001000` | `RATE Rn` | `Ra` = `Rn` | Bit period N = `Rn` (0 = 65536) | **Base** |
 | `001001` | `RATE #n` | `[15:0]` | Immediate bit period (0 = 65536) | **Base** |
+| `001010` | `SERMODE #mode` | `[7:0]` | Sets the core's serial mode register: line code, input sampling, CRC feed, chaining (see Helpers) | Deferred (helper 2) |
 
 Serial flags:
 - `[0]` MSB first.
 - `[1]` drive a clock on the clock pin.
 - `[2]` CPOL and `[3]` CPHA, so **SPI modes 0-3 are in hardware**. The clock pin is any pin, not data ± 1.
 - `[4]` FIFO (deferred): `OUT_S` takes its byte from the host-to-core FIFO and `IN_S` puts its byte into the core-to-host FIFO, instead of the register. The core stalls on an empty or full FIFO, as with `PULL`/`PUSH`. In the base the assembler rejects it and the hardware ignores it.
-- `[5]` reserved.
+- Line coding, the input sampling mode and CRC feeding are not per-instruction flags. They live in the per-core serial mode register set by `SERMODE` (deferred), so the base field layout does not change when they arrive.
 
 **Stalls, memory, messages** (`01xxxx`)
 
@@ -992,20 +1009,22 @@ Serial flags:
 | `010000` | `WAIT Rpat, G, Rmask [, Rt]` | `Rd` = `Rt`, `Ra`, `Rb`, timeout on `[2]`, `G` `[1:0]` | As v2, per group | **Base** |
 | `010001` | `WAIT G, #pat, #mask [, Rt]` | `Rt` `[22:19]`, pattern `[18:11]`, mask `[10:3]`, timeout on `[2]`, `G` `[1:0]` | Immediate pattern and mask: no `LDI`s before a `WAIT` | **Base** |
 | `010010` | `DELAY N` | `[15:0]` = N - 1 | 1-65536 cycles | **Base** |
-| `010100` | `LOAD Rd, [base + Ra][+]` | `Rd`, `Ra`, base `[14:5]`, `+` `[4]` | `Rd` = data byte at (base + `Ra`) mod 1024; `+` increments `Ra` | **Base** |
-| `010101` | `STORE Rs, [base + Ra][+]` | `Rs` in `[22:19]`, as `LOAD` | Data byte at (base + `Ra`) = `Rs` | **Base** |
-| `010110` | `SEND n, Rs` | n `[21:19]`, `Ra` = `Rs` | As v2 | **Base** |
+| `010100` | `LOAD[.W] Rd, [base + Ra][+]` | `Rd`, `Ra`, base `[14:5]`, `+` `[4]`, `W` `[3]` | `Rd` = the byte (zero-extended) or, with `.W`, the 16-bit word at (base + `Ra`) mod 1024; `+` adds 1 (byte) or 2 (word) to `Ra` | **Base** |
+| `010101` | `STORE[.W] Rs, [base + Ra][+]` | `Rs` in `[22:19]`, as `LOAD` | The byte at (base + `Ra`) = low byte of `Rs`; with `.W`, the word = `Rs` | **Base** |
+| `010110` | `SEND n, Rs` | n `[21:19]`, `Ra` = `Rs` | As v2, 16-bit messages | **Base** |
 | `010111` | `RECV Rd, n` | `Rd`, n `[17:15]` | As v2 | **Base** |
 | `011000` | `MBOX Rd, IN\|OUT` | `Rd`, `[0]` | As v2 | **Base** |
-| `011001` | `PUSH Rs` | `Ra` = `Rs` | Core-to-host FIFO; stalls while full | Deferred |
-| `011010` | `PULL Rd` | `Rd` | Host-to-core FIFO; stalls while empty | Deferred |
+| `011001` | `PUSH Rs` | `Ra` = `Rs` | Low byte of `Rs` to the core-to-host FIFO; stalls while full | Deferred |
+| `011010` | `PULL Rd` | `Rd` | Host-to-core FIFO (bytes, zero-extended); stalls while empty | Deferred |
 | `011011` | `FSTAT Rd, IN\|OUT` | `Rd`, `[0]` | `IN`: bytes waiting from the host; `OUT`: free slots to the host. Never stalls | Deferred |
 | `011100` | `IRQ` | | Sets this core's IRQ flag for the host | Deferred |
-| `011101` | `CSTORE core, Raddr [, hi], R3, R2, R1, R0` | **no side-set:** core `[25]`, address bit 8 `[24]`, byte 3 `[22:19]`, `Raddr` `[18:15]`, byte 2 `[14:11]`, byte 1 `[10:7]`, byte 0 `[6:3]`; `[23]` and `[2:0]` spare (0) | Instruction memory of `core`, word `{hi, Raddr}` = `{R3, R2, R1, R0}` | **Base** |
+| `011101` | `CSTORE core, Raddr, Rhi, Rlo` | `Rhi` `[22:19]`, `Raddr` `[18:15]`, `Rlo` `[14:11]`, core `[10:8]` | Instruction memory of `core`, word `Raddr[8:0]` = `{Rhi, Rlo}` | **Base** |
+| `011110` | `CRC Rs, bits` | `Ra` = `Rs`, bits `[3:0]` (`0000` = 16) | Shift 1-16 bits of `Rs` through the core's CRC register | Deferred (helper 1) |
+| `011111` | `CRCRD Rd, L\|H` | `Rd`, `[0]` | `Rd` = the low or high 16 bits of the CRC register | Deferred (helper 1) |
 
-- **`LOAD`/`STORE` addresses:** a 10-bit immediate base plus the 8-bit `Ra`, so a table of up to 256 bytes can sit anywhere and be indexed by a register. `+` wraps `Ra` at 255.
+- **`LOAD`/`STORE` addresses:** a 10-bit immediate base plus the 16-bit `Ra`, mod 1024. So a table can sit anywhere and be indexed by a register, and a register alone can address all 1024 bytes (base 0).
 - **Cost:** `STORE` takes 1 cycle; the data memory has its own ports, so no fetch is lost. `LOAD` is expected to take **2 cycles**: the address goes in during execute, and the data reaches `Rd` in the second cycle.
-  - Budget: 5.14 ns clock-to-output (512x16, slow corner), plus the byte mux and the register-file write, inside 16.7 ns. The address add into the macro needs less than 1 ns of setup.
+  - Budget: 5.14 ns clock-to-output (512x16, slow corner), plus the byte mux (or the word path) and the register-file write, inside 16.7 ns. The address add into the macro needs less than 1 ns of setup.
   - If the early GDS run says otherwise, it becomes 3 cycles through a flop, as in v2. Either way the cost is fixed.
 - **`PINOWN`** (decision 13):
   - Both cores claiming the same free pin in the same cycle: core 0 gets it, and core 1's `Rd` shows that it did not (decision 14).
@@ -1013,11 +1032,11 @@ Serial flags:
   - Programs test the result with `BR`, for example `BR NE, Rd, #mask, retry`.
   - In group 2 (`ui`, no owners) `PINOWN` does nothing and writes 0. In group 1 bit 7 (the host's pin) always reads as not held.
   - Giving pins to the other core is two steps: one core frees them, the other claims them (or the host sets the owner directly).
-- **`CSTORE`** (decisions 5 and 12):
-  - **The word** is any four registers `{R3, R2, R1, R0}`, high byte first, read in one cycle. The register file gets a 4th read port for this one instruction (about 300 cells per core), not on a critical path.
-  - **No side-set:** the instruction uses bits 25:23 for the core and the address, so its layout keeps `Raddr` in the common `Ra` position and byte 3 in the `Rd` position.
-  - **Address:** 9 bits = the immediate bit `[19]` (the half) and `Raddr`.
-  - **Core:** 1 bit (2 cores); the other instructions keep their 3-bit core fields for later. A core may write its own memory.
+- **`CSTORE`** (decisions 5 and 15):
+  - **The word** is `{Rhi, Rlo}`: two 16-bit registers, read in one cycle with the address register, through the register file's existing 3 read ports. There is no 4th read port.
+  - **Side-set works** on `CSTORE` like on every other instruction.
+  - **Address:** `Raddr[8:0]` (9 bits of a 16-bit register; bits 15:9 are ignored).
+  - **Core:** 3 bits, as in the other instructions; a core number that does not exist makes it a `NOP`. A core may write its own memory.
   - **Port B sharing:** cores win, the host waits; core 0 wins between cores (above).
   - **Cost:** 1 cycle. Port B is not the fetch port, so it never steals a fetch, even for a core writing its own memory.
   - **Forwarding:** if the word is fetched through port A in the same cycle, the written word is forwarded, as in v2. A `CSTORE` into the word right after itself runs the new word (as v2 `STORE` did).
@@ -1027,18 +1046,21 @@ Serial flags:
 
 | Opcode | Assembly | Fields | Does |
 |---|---|---|---|
-| `100000` | `LDI Rd, #imm` | `Rd`, `[14:7]` | |
+| `100000` | `LDI Rd, #imm` | `Rd`, `[15:0]` | 16-bit immediate |
 | `100001` | `MOV Rd, Ra` | | |
 | `100010` | `op Rd, Ra, Rb` | `Rd`, `Ra`, `Rb`, op `[3:0]` | ALU, register operand |
-| `100011` | `op Rd, Ra, #imm` | `Rd`, `Ra`, `[14:7]`, op `[3:0]` | ALU, immediate operand |
+| `100011` | `op Rd, Ra, #imm` | `Rd`, `Ra`, imm `[14:4]` (11 bits, sign-extended: -1024 to 1023), op `[3:0]` | ALU, immediate operand |
 
 ALU ops `[3:0]`:
 - `0` ADD, `1` SUB, `2` AND, `3` OR, `4` XOR.
-- `5` SHL, `6` SHR, `7` ROL, `8` ROR. The amount is the low 3 bits of `Rb` or of the immediate.
-- `9` NOT, `A` SWAP (nibbles).
-- `B` BREV: reverse the bit order (LSB/MSB-first conversion, CRC-16/USB).
+- `5` SHL, `6` SHR, `7` ROL, `8` ROR. The amount is the low 4 bits of `Rb` or of the immediate (0-15).
+- `9` NOT, `A` SWAP (the two bytes).
+- `B` BREV: reverse all 16 bits (LSB/MSB-first conversion, CRC-16/USB).
 - `C` PAR: `Rd` = parity of `Ra`, 0 or 1 (UART parity, PS/2, SWD).
-- `D`-`F` reserved: no register write.
+- `D` BREVB: reverse the bits inside each byte.
+- `E`-`F` reserved: no register write.
+
+All arithmetic is 16-bit and wraps. There is no carry flag; 32-bit values (CRC32) go to the CRC helper.
 
 Unary ops ignore the second operand.
 
@@ -1051,12 +1073,12 @@ Unary ops ignore the second operand.
 | `110010` | `RET` | | | **Base** |
 | `110011` | `JMPR Ra, base` | `Ra` `[20:17]`, base `[8:0]` | Jump to base + `Ra` (jump tables, state machines) | Deferred. Hook: the next-PC mux gets a third input, tied off |
 | `110100` | `BR cond, Ra, Rb, t` | cond `[22:21]`, `Ra` `[20:17]`, `Rb` `[16:13]`, `[8:0]` | `EQ`, `NE`, `LT`, `GE` (unsigned) | **Base** |
-| `110101` | `BR cond, Ra, #imm, t` | cond, `Ra`, imm `[16:9]`, `[8:0]` | Compare with an immediate | **Base** |
-| `110110` | `BRBIT Ra, n, 0\|1, t` | value `[21]`, `Ra`, bit `[16:14]`, `[8:0]` | Jump if bit n of `Ra` is the value | **Base** |
+| `110101` | `BR cond, Ra, #imm, t` | cond, `Ra`, imm `[16:9]`, `[8:0]` | Compare with an immediate 0-255 (zero-extended; larger constants with `LDI` and the register form) | **Base** |
+| `110110` | `BRBIT Ra, n, 0\|1, t` | value `[21]`, `Ra`, bit `[16:13]` (0-15), `[8:0]` | Jump if bit n of `Ra` is the value | **Base** |
 | `110111` | `DJNZ Ra, t` | `Ra`, `[8:0]` | `Ra` -= 1, jump if the result is not 0 (loop counters in one instruction) | **Base** |
 | `111000` | `BRQ cond, k, t` | cond `[22:21]`, k `[19:17]`, `[8:0]` | Jump if: host data waiting / room to the host / a message from core k / room to core k | Deferred. Hook: the branch-condition mux has these 4 inputs, tied to 0 until the FIFOs exist (the mailbox ones could be wired at once) |
 
-Free opcodes: 22 of 64, kept for the helpers below.
+Free opcodes: 25 of 64 (after reserving `SERMODE`, `CRC` and `CRCRD`), kept for later helpers.
 
 **What gets shorter.**
 - A v2 conditional jump is `LDI Rt, label` + `JMPA`/`JMPB` (3 cycles, one register). In v3 it is one `BR` (2 cycles, no register).
@@ -1065,7 +1087,7 @@ Free opcodes: 22 of 64, kept for the helpers below.
 - Expect the larger examples (I2C 98 words, DS18B20 84, SWD 71) to shrink by roughly a third. Measure it, because the write-up should show it.
 
 ### Deferred features and their hooks
-Each is encoded above and has its hook in the base RTL, so adding it means filling it in, with no re-encoding:
+Each is encoded above and has its hook in the base RTL, so adding it means filling it in, with no re-encoding. Order once the base runs: `READ_IMEM`, `DBG`, then the helpers for the stretch goals, host FIFOs, `STEP`, and the rest.
 
 | Feature | Reserved now | Hook in the base RTL |
 |---|---|---|
@@ -1077,21 +1099,63 @@ Each is encoded above and has its hook in the base RTL, so adding it means filli
 | `BRQ` | opcode `111000` | branch-condition inputs, tied to 0 |
 | Write-protect quarters | config `0x07`, fault bit in `0x06` | per-port write-enable gate, tied open |
 | Host FIFOs | opcodes `011001`-`011011`, serial flag `[4]`, commands `0x40`/`0x41`/`0x60` | FIFO ports on each core, a `fifo_stall` input to the stall logic tied to 0 |
+| CRC unit (helper 1) | opcodes `011110`/`011111`, config `0x10`-`0x17` | a result input on the register write mux and a `crc_shift` strobe, tied off |
+| Line coding, sampling, chaining (helper 2) | opcode `001010` (`SERMODE`), a serial mode register per core | serial unit `mode` input tied to 0; encoder/decoder stage between the shift register and the pin path; a holding-register slot for chaining |
+| More cores (helper 3) | 3-bit core fields everywhere; config `0x0A`-`0x0F` for wider owner fields | `NUM_CORES` parameter through every block |
 
 ### Pin owners when a core halts (decided: decision 13)
 The user asked whether another core could take over a halted core's pins. Decided: no automatic takeover; halting a core to debug it must not move its pins. A halted core keeps its pins until it frees them or the host changes them, and a running core can only `CLAIM` pins that are free. So no running core ever loses a pin, and the "claim pins of a halted core" rule was dropped.
 
-### Optional helpers (only after the base passes GDS and tests)
-In order of value per area, each with an opcode from the free range:
-1. **CRC unit per core:** a 16-bit LFSR register. `CRC Rs, bits` shifts 1-8 bits of `Rs` through it, LSB or MSB first, with the polynomial and initial value from config (CRC5 and CRC16 for USB, CRC8 for 1-Wire, CRC16-CCITT). `CRCRD Rd, L|H` reads it. It replaces the slowest firmware loops in USB and DS18B20.
-2. **Line coding in the serial unit:** NRZI and bit stuffing for USB as flags on `OUT_S`/`IN_S`, and Manchester for 10BASE-T transmit. With item 1 and a 32-bit CRC mode, Ethernet transmit becomes a real attempt; receive remains out of reach (3x oversampling).
-3. **More cores:** the mailbox, pin owners, `CSTORE` and host commands already take a core number. The limit is area: one `2P_512x32` per core.
+### Helpers (decision 16: drop-ins once the base runs)
+1. **CRC unit per core.**
+   - A 32-bit LFSR, width 5-32 from config, with the polynomial, initial value, reflection and final XOR from config `0x10`-`0x17`. That covers CRC5 and CRC16 (USB), CRC8 (1-Wire, DS18B20), CRC16-CCITT and CRC32 (Ethernet).
+   - `CRC Rs, bits` shifts 1-16 bits of `Rs` through it; `CRCRD` reads it 16 bits at a time.
+   - With `SERMODE` CRC feed on, every bit the serial unit sends or receives also goes through the CRC register, with no extra instructions.
+2. **Line coding in the serial unit** (`SERMODE`):
+   - **Line code:** none, NRZI, NRZI with bit stuffing and unstuffing (USB: a 0 after six 1s), or Manchester (10BASE-T).
+   - **Differential output:** the clock-pin field carries the complement pin when the clock is off (USB D+/D-, Ethernet TD+/TD-).
+   - **Input sampling:** normal, or both clock edges (a negative-edge sample flop doubles the receive oversampling to 120 MS/s for Manchester).
+   - **SE0 detection** (both USB lines low) ends an `IN_S` with a flag, for the end of packet.
+   - **Chaining:** a holding register so back-to-back `OUT_S`/`IN_S` stream with no gap. Without it, the base serial unit's `+2` cycles per transfer break 10 Mbit/s Manchester (one byte = 8 bits x 6 clocks = 48 cycles).
+3. **More cores:** the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number, and the RTL stays parameterised by `NUM_CORES`. The limit is area: one `2P_512x32` per core (about 12 % of the die).
+
+### Stretch goals: USB receive and 10BASE-T Ethernet (decision 17)
+The challenge names low-speed USB and 10 Mbit Ethernet as stretch goals and says more of the line coding, CRC and clock recovery on chip is better. Plan them now so the base and the helpers are built for them. Order: USB receive in firmware first (no new hardware), then Ethernet transmit, then Ethernet receive.
+
+**Low-speed USB device receive (1.5 Mbit/s, 40 clocks per bit).**
+- **Phase 1, firmware on the base ISA:**
+  - Core 0 waits for the SYNC edge, samples D+/D- every 40 cycles (balanced with `DELAY`), and undoes NRZI and bit stuffing with `BRBIT`/`XOR`. It ends the packet on SE0 and stores bytes in data memory.
+  - Core 1 checks the PID and the CRC5/CRC16, and answers.
+  - Handshakes (ACK, NAK) and the next DATA packet are prepared in data memory before they are needed, so the reply starts inside the turnaround limit (7.5 bit times, 300 cycles).
+- **Phase 2, with helpers 1 and 2:** `IN_S` with NRZI, unstuffing, SE0 detection and CRC feed returns one byte per instruction, and the CRC is checked by reading `CRCRD`.
+- **Demo goal:**
+  - In simulation: a host model sends SETUP + DATA0 (GET_DESCRIPTOR), and the chip answers ACK, then DATA1 with a descriptor from data memory.
+  - Stretch: enumeration on a real PC, with a 1.5 kΩ pull-up on D- and the host fetching descriptors written by `WRITE_DMEM`.
+  - USB LS allows ±1.5 % clock error, so the demo board's 60 MHz is fine.
+
+**10BASE-T transmit.**
+- Manchester at 10 Mbit/s has a half-bit of 3 clocks at 60 MHz, so it is only possible with helper 2: `SERMODE` Manchester, a bit period of 6 clocks, chaining and the differential output.
+- The frame comes from data memory: preamble `55` x 7, SFD `D5`, the frame, and the FCS.
+  - Phase 1: the host computes the FCS and writes it with the frame.
+  - Phase 2: helper 1 in CRC32 mode computes it on the fly.
+- The other core sends normal link pulses (NLP, 100 ns every 16 ± 8 ms) between frames.
+- **Limits, to state in the write-up:**
+  - Frames must fit in the 1024-byte data memory.
+  - The physical layer is two pins through a pulse transformer (a MagJack Pmod).
+  - 10BASE-T needs ±100 ppm. The demo board measured +92 ppm, and the challenge FAQ suggests a dedicated oscillator.
+
+**10BASE-T receive (an attempt; say so plainly).**
+- It needs an external differential receiver with squelch, giving one digital input.
+- Clock recovery is in hardware (helper 2's Manchester decoder): it samples both clock edges (12 samples per bit), finds the mid-bit transition and resynchronises every bit.
+- Frames are kept up to the data-memory size. A full 1518-byte frame at 1.25 MB/s is faster than the SPI host port (about 1 MB/s), so long frames are truncated or filtered by address.
+- Goal: receive frames in simulation from a model with ±100 ppm clock offset and edge jitter. Hardware only if time allows.
 
 ### Verification plan
 The v2 approach carries over: pins only, device models, constrained-random tests against a Python model, formal checks, mutation testing, and the same tests on the gate-level netlist.
 - **The SPI host driver comes first**, in `test/common` and the cocotb harness: `write_imem`, `write_dmem`, `read_dmem`, `write_cfg`, `read_cfg`, `halt`, `run`, `restart`, `peek`, `id`. Every test goes through it, so the gate-level run still needs no internal names. `PEEK` replaces the debug view in every check.
 - **Memories start as X or random** in RTL and gate-level tests, so the halted-after-reset load path is really exercised.
 - **Assembler:** ported before the RTL is finished. It accepts the v2 mnemonics wherever the meaning is unchanged, so the 18 examples port mostly mechanically.
+- **Verification gate on every step (decision 18):** a step is done only when its new block has directed tests, a place in the random test, its formal properties where the spec asks for them, and a mutation run with the survivors explained. A functional coverage report (instruction x condition x stall, every host command, every memory conflict case) is added in step 5, answering the v2 review's "no coverage report" point.
 - **Python model:** also ported before the RTL is finished, so the random test is ready when the core is. The random test covers all 16 registers, the immediate branches, `DJNZ`, side-set, `PINOWN` with its write-back, and `CSTORE` with four random registers.
 - **Formal:**
   - the core harness moves to 32-bit fields and 9-bit addresses (the page model goes away);
@@ -1111,20 +1175,25 @@ The v2 approach carries over: pins only, device models, constrained-random tests
   - USB packets from the host through data memory, with no reload;
   - a protocol hot-swap with `CSTORE` while the other core keeps running;
   - an I2C target.
+- **Stretch-goal models:**
+  - a USB low-speed host model (NRZI, stuffing, CRC5/16, turnaround timer, SE0/EOP);
+  - a 10BASE-T model (Manchester with ±100 ppm offset and jitter, NLP checker, CRC32, inter-frame gap);
+  - a formal check of the CRC unit against a reference LFSR.
 
 ### Build order
 Each step ends with the suite passing on the RTL. Steps 0, 4 and 7 end with a GDS run.
 
 | # | Step | Target date |
 |---|---|---|
-| 0 | Tag `v2-dual-core`, branch `v3`. Floorplan run with the 3 macros and the PDN (`ExtendPowerStripes` vs `odb_sram_stripes.py`). Read the 512x32 macro's timing. **Early timing run:** a minimal core plus the data memory, to measure the `LOAD` path. **Cell-count estimate** of the new logic (two 16-register files with 4 read ports, 32-bit IR and decode, host port, merge logic and write buffers, reserved FIFO hooks) against the logic band left by the floorplan | 2026-12-10 |
+| 0 | Tag `v2-dual-core`, branch `v3`. Floorplan run with the 3 macros and the PDN (`ExtendPowerStripes` vs `odb_sram_stripes.py`). Read the 512x32 macro's timing. **Early timing run:** a minimal core plus the data memory, to measure the `LOAD` path. **Cell-count estimate** of the new logic (two 16 x 16-bit register files with 3 read ports, 16-bit ALU and comparator, 32-bit IR and decode, host port, merge logic and write buffers, reserved hooks). Also time the 16-bit compare-and-branch path, which is new against the logic band left by the floorplan | 2026-12-10 |
 | 1 | Freeze the encoding in `flexpio_isa.vh` and the ISA sheet; assembler and Python model for v3 | 2026-12-12 |
-| 2 | Core: 32-bit decode, 16 registers, new ALU ops, immediate branches, `DJNZ`, side-set with the owner check, `CSTORE` | 2026-12-17 |
-| 3 | Memories: 512 x 32 per core with port B, 1024 x 8 data memory with merging and write buffers, `LOAD`/`STORE` | 2026-12-20 |
+| 2 | Core: 32-bit decode, 16 x 16-bit registers, new ALU ops, immediate branches, `DJNZ`, side-set with the owner check, `CSTORE` | 2026-12-17 |
+| 3 | Memories: 512 x 32 per core with port B, 1024 x 8 data memory with byte and word access, merging and write buffers, `LOAD`/`STORE` | 2026-12-20 |
 | 4 | Host port: SPI target, base commands, config registers; remove the v2 loader and pin modes. GDS run | 2026-12-23 |
 | 5 | Port the tests, random test and formal checks; mutation runs | 2026-12-29 |
-| 6 | Port the examples; the three new v3 demos | 2027-01-03 |
-| 7 | **Checkpoint 2027-01-04** (see Fallback). Deferred features in the order `READ_IMEM`, host FIFOs, `STEP`, then the rest, if ahead. Final GDS run | 2027-01-08 |
+| 6 | Port the examples; the three new v3 demos; start USB receive in firmware (phase 1) | 2027-01-03 |
+| 7 | **Checkpoint 2027-01-04** (see Fallback). Then `READ_IMEM`, `DBG`, helper 1 (CRC) and helper 2 (line coding, chaining). Final GDS run | 2027-01-10 |
+| 7b | Stretch goals on the final RTL: USB receive with helpers, 10BASE-T transmit, then the receive attempt (in parallel with the write-up) | 2027-01-14 |
 | 8 | Write-up, README, `info.md`, `isa.md`, `demo.md`, host script on the board | 2027-01-17 |
 
 ### Challenge facts this spec relies on (from the challenge post)
