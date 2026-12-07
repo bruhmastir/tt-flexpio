@@ -1394,3 +1394,96 @@ async def test_ds18b20(dut):
     bad = list(got[:9])
     bad[0] ^= 1
     assert ds18b20_celsius(bad) is None
+
+
+def crc16_usb(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFF
+
+
+async def usb_capture(dut, limit=8000):
+    """Record (D+, D-) per clock from now until the lines are released after a packet."""
+    line, seen = [], False
+    for _ in range(limit):
+        await ClockCycles(dut.clk, 1)
+        line.append(pad(dut, 0) + pad(dut, 1))
+        seen = seen or line[-1] == "10"
+        if seen and line[-1] == "zz":
+            break
+    return line
+
+
+def usb_decode(line):
+    """Decode one captured packet: (bytes, stuffed-bit count, errors list)."""
+    errs = []
+    if line[-1] != "zz":
+        errs.append("not released")
+    start_t = next(i for i, s in enumerate(line) if s == "10")
+    if not all(s == "01" for s in line[start_t - 20:start_t]):
+        errs.append("no idle J before")
+    if any(line[t] != line[t - 1] and (t - start_t) % 40 for t in range(start_t + 1, len(line))):
+        errs.append("edge off the 40-cycle grid")
+    states = [line[start_t + 40 * k + 20] for k in range((len(line) - start_t) // 40)]
+    bits, prev, ones, n_stuffed, k = [], "01", 0, 0, 0
+    while k < len(states) and states[k] in ("01", "10"):
+        bit = int(states[k] == prev)
+        prev = states[k]
+        if ones == 6:
+            if bit:
+                errs.append("stuffed bit is 1")
+            n_stuffed += 1
+            ones = 0
+        else:
+            bits.append(bit)
+            ones = ones + 1 if bit else 0
+        k += 1
+    if states[k:k + 3] != ["00", "00", "01"]:
+        errs.append("bad EOP")
+    if len(bits) % 8:
+        errs.append("not whole bytes")
+    got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, len(bits) - 7, 8)]
+    return got, n_stuffed, errs
+
+
+def usb_stuff_count(pid, payload):
+    crc = crc16_usb(bytes(payload))
+    n = ones = 0
+    for b in [0x80, pid] + list(payload) + [crc & 0xFF, crc >> 8]:
+        for k in range(8):
+            if (b >> k) & 1:
+                ones += 1
+                if ones == 6:
+                    n, ones = n + 1, 0
+            else:
+                ones = 0
+    return n
+
+
+@cocotb.test()
+async def test_usb_ls_tx(dut):
+    """usb_ls_tx.asm (core 0) + usb_ls_packet.asm (core 1): the host writes four packets into the
+    data memory while both cores run; each must come out with NRZI, stuffing, CRC16 and EOP."""
+    assert crc16_usb(b"123456789") == 0xB4C8
+    h = await setup(dut)
+    await h.write_dmem(0, [0, 0])
+    await h.load(0, assemble_file("usb_ls_tx.asm"))
+    await h.load(1, assemble_file("usb_ls_packet.asm"))
+    await h.run(3)
+    rng = random.Random(5)
+    packets = [(0xC3, [0xFC, 0xFF, 0x48]), (0x4B, []), (0xC3, [0xFF] * 8),
+               (0x4B, [rng.randrange(256) for _ in range(8)])]
+    for pid, payload in packets:
+        await h.write_dmem(2, [pid, len(payload)] + payload)
+        cap = cocotb.start_soon(usb_capture(dut))
+        await h.write_dmem(0, [1, 0])                     # GO
+        line = await cap
+        got, stuffed, errs = usb_decode(line)
+        crc = crc16_usb(bytes(payload))
+        assert not errs, (pid, payload, errs)
+        assert got == [0x80, pid] + payload + [crc & 0xFF, crc >> 8], (pid, payload, got)
+        assert stuffed == usb_stuff_count(pid, payload)
+        assert await h.read_dmem(0, 2) == [0, 0], "GO cleared"
