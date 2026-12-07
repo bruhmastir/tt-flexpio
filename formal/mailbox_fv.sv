@@ -25,7 +25,7 @@ module mailbox_fv (
 	wire [7:0]  f_cnt;
 	wire [31:0] f_head, f_tail;   // box b = to * 2 + from
 
-	mailbox #(.NUM_CORES(2), .MBOX_DEPTH(2)) dut (
+	mailbox #(.NUM_CORES(2), .MBOX_DEPTH(2), .W(8)) dut (   // the queue logic does not depend on the width
 		.clk(clk), .rst_n(rst_n), .clear(clear), .send_req(send_req), .recv_req(recv_req),
 		.core_sel(core_sel), .send_data(send_data), .send_stall(send_stall),
 		.recv_stall(recv_stall), .recv_wr(recv_wr), .recv_data(recv_data),

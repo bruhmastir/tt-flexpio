@@ -479,3 +479,185 @@ async def test_random_programs(dut):
                                                        for i, (a, b) in enumerate(zip(p["regs"], ch.cores[c].r)) if a != b])
         assert await h.read_dmem(0x100, 512) == list(ch.dmem[0x100:0x300]), it
         await h.halt(3)
+
+
+@cocotb.test()
+async def test_same_cycle_races(dut):
+    """Both cores restarted in the same cycle run the same instruction at the same time:
+    PINOWN on one free pin (core 0 gets it), CSTORE into one memory (core 0 lands, both flags),
+    STOREs to two bytes of one word (merged, no flag), then to one byte (core 0 wins, flag)."""
+    h = await setup(dut)
+    await h.write_dmem(0x40, [0, 0])
+    for c in range(2):
+        await h.load(c, f"""
+        LDI    R1, {0x1111 * (c + 1)}
+        LDI    R2, 9
+        LDI    R3, {0x40 + c}
+        PINOWN R4, UIO, CLAIM, 0x01
+        CSTORE 0, R2, R1, R1          ; both into core 0's word 9
+        STORE  R1, [R3]               ; 0x40 / 0x41: one word, two bytes
+        STORE  R1, [0x42]             ; the same byte
+        DELAY  5
+end:    JMP    end
+        """)
+    await h.restart(3)
+    p0 = await wait_pc(h, 0, 8)
+    p1 = await wait_pc(h, 1, 8)
+    assert p0["regs"][4] == 0x01 and p1["regs"][4] == 0x00, "core 0 gets the pin"
+    assert await h.read_dmem(0x40, 3) == [0x11, 0x22, 0x11]
+    flags = (await h.read_cfg(0x06))[0]
+    assert flags & 0b001001 == 0b001001, f"both collision flags, got {flags:#04x}"
+
+
+@cocotb.test()
+async def test_faults_and_host_owners(dut):
+    h = await setup(dut)
+    await h.write_cfg(0x04, [0x0F])                # core 0 side-set base uo7 / beyond: faults
+    await h.load(0, """
+        OUT_I UIO, 0x01, 0x01           ; free pin: fault, nothing driven
+        NOP SIDE 3                      ; side-set base 15: fault
+end:    JMP end
+    """)
+    await h.run(1)
+    await wait_pc(h, 0, 2)
+    assert (await h.read_cfg(0x06))[0] & 0b10 == 0b10
+    assert int(dut.uio_oe.value) == 0
+    await h.write_cfg(0x06, [0xFF])
+    # host gives uo 3:0 to core 1 and uio 7 to core 0, then frees uio 7 again
+    await h.write_cfg(0x00, [0x00, 0x7F, 0x0F, 0x70])
+    assert await h.read_cfg(0x00, 4) == [0x00, 0x7F, 0x0F, 0x70]
+    await h.load(1, """
+        PINOWN R1, UO, CLAIM, 0x7F      ; uo 6:4 are free: R1 = 0x7F after
+        PINOWN R2, UO, FREE, 0x01       ; R2 = 0x7E
+        OUT_I  UO, 0x80, 0x80           ; uo7 is the host's: fault
+end:    JMP end
+    """)
+    await h.run(2)
+    p = await wait_pc(h, 1, 3)
+    assert p["regs"][1] == 0x7F and p["regs"][2] == 0x7E
+    assert (await h.read_cfg(0x06))[0] == 0b010000
+    assert await h.read_cfg(0x02, 2) == [0x7F, 0x01]     # a freed pin keeps its last owner bit; the free bit rules
+
+
+@cocotb.test()
+async def test_host_patches_running_core(dut):
+    h = await setup(dut)
+    await h.write_cfg(0x00, [0x00, 0xFE])          # uio0 to core 0
+    await h.load(0, """
+loop:   OUT_I UIO, 0, 1
+        JMP loop
+    """)
+    await h.run(1)
+    await ClockCycles(dut.clk, 50)
+    assert int(dut.uio_out.value) & 1 == 0
+    await h.write_imem(0, 0, assemble("OUT_I UIO, 1, 1"))   # while it runs
+    await ClockCycles(dut.clk, 20)
+    assert int(dut.uio_out.value) & 1 == 1
+
+
+# ---------------------------------------------------------------- example programs (test/assembling)
+ASM_DIR = os.path.join(HERE, "assembling")
+UART_BIT = 60e6 / 115200       # 520.8 clocks per bit
+
+
+def assemble_file(name):
+    with open(os.path.join(ASM_DIR, name)) as f:
+        return assemble(f.read())
+
+
+def pad(dut, pin):
+    """uio pin as the outside sees it: '0', '1' or 'z'."""
+    if not (int(dut.uio_oe.value) >> pin) & 1:
+        return "z"
+    return "1" if (int(dut.uio_out.value) >> pin) & 1 else "0"
+
+
+async def record(dut, pin, store, stop):
+    while not stop[0]:
+        await ClockCycles(dut.clk, 1)
+        store.append(pad(dut, pin))
+
+
+def uart_decode(levels, bit=UART_BIT):
+    """Software UART receiver: start bit at a falling edge, each bit sampled in its middle."""
+    frames, t = [], 0
+    while True:
+        while t < len(levels) and levels[t] != "0":
+            t += 1
+        if t + 10 * bit > len(levels):
+            return frames
+        mid = lambda k: levels[t + int((k + 0.5) * bit)]
+        data = sum(1 << k for k in range(8) if mid(k + 1) == "1")
+        frames.append((t, mid(0), data, mid(9)))
+        t += int(9.5 * bit)
+
+
+async def uart_send(dut, pin, byte, bit):
+    levels = [0] + [(byte >> k) & 1 for k in range(8)] + [1]
+    t = 0.0
+    for lvl in levels:
+        dut.uio_in.value = (int(dut.uio_in.value) & ~(1 << pin)) | (lvl << pin)
+        await ClockCycles(dut.clk, round(t + bit) - round(t))
+        t += bit
+
+
+def worst_edge(levels, frames):
+    worst = 0.0
+    for t0, *_ in frames:
+        for t in range(t0 + 1, min(t0 + int(10 * UART_BIT), len(levels))):
+            if levels[t] != levels[t - 1]:
+                pos = (t - t0) / UART_BIT
+                worst = max(worst, abs(pos - round(pos)))
+    return worst
+
+
+@cocotb.test()
+async def test_uart_echo(dut):
+    """uart_echo.asm: echoes bytes sent at 115200 (and +-2 %) and keeps them for the host."""
+    h = await setup(dut)
+    dut.uio_in.value = 0x02                           # RX idles high
+    await h.load(0, assemble_file("uart_echo.asm"))
+    await h.run(1)
+    await ClockCycles(dut.clk, 50)
+    sends = [(0x55, 1.00), (0x00, 1.00), (0xFF, 1.00), (0xA5, 1.00), (0x3C, 1.02), (0xC3, 0.98)]
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 0, tx, stop))
+    for byte, speed in sends:
+        await uart_send(dut, 1, byte, UART_BIT * speed)
+        await ClockCycles(dut.clk, int(12 * UART_BIT))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    assert [f[2] for f in frames] == [b for b, _ in sends]
+    assert all(f[1] == "0" and f[3] == "1" for f in frames)
+    assert worst_edge(tx, frames) <= 0.02
+    assert await h.read_dmem(0x300, len(sends)) == [b for b, _ in sends]
+
+
+@cocotb.test()
+async def test_uart_tx_host_data(dut):
+    """uart_tx_host.asm: the host writes two messages into the data memory while the core runs."""
+    h = await setup(dut)
+    await h.write_dmem(0, [0, 0])
+    await h.load(0, assemble_file("uart_tx_host.asm"))
+    await h.run(1)
+    tx, stop = [], [False]
+    rec = cocotb.start_soon(record(dut, 0, tx, stop))
+    got = []
+    for msg in (b"Hello", b"v3!\x00\xff"):
+        await h.write_dmem(2, list(msg))
+        await h.write_dmem(0, [len(msg), 0])          # COUNT last
+        for _ in range(200):
+            if await h.read_dmem(0, 2) == [0, 0]:
+                break
+            await ClockCycles(dut.clk, 500)
+        else:
+            raise AssertionError("COUNT never went back to 0")
+        got.append(msg)
+    await ClockCycles(dut.clk, int(2 * UART_BIT))
+    stop[0] = True
+    await rec
+    frames = uart_decode(tx)
+    assert bytes(f[2] for f in frames) == b"".join(got)
+    assert all(f[1] == "0" and f[3] == "1" for f in frames)
+    assert worst_edge(tx, frames) <= 0.02

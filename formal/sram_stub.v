@@ -1,8 +1,10 @@
-// Formal model of the IHP 2-port SRAM macro (RM_IHPSG13_2P_512x16_c2_bm_bist), as used by imem.v:
-// registered read, write with every mask bit set, a read on a writing port returns the new word
-// (as the PDK behavioural model does). One difference on purpose: if one port reads the word the
-// other port writes at the same edge, the read data is ANY value (a real SRAM does not promise
-// one), so the forwarding in imem.v must cover that case.
+// Formal model of the IHP 2-port SRAM macro RM_IHPSG13_2P_512x16_c2_bm_bist, as dmem.v uses it:
+// registered read, bit-masked write, and a read on a writing port returns the new word
+// (write-through: old bits outside the mask, new bits inside), as the PDK behavioural model does.
+// Where the macro promises nothing, the model gives ANY value:
+//   - a read of the word the OTHER port writes at the same edge;
+//   - two ports writing one word at the same edge (the memory word becomes any value).
+// dmem.v must avoid or cover both.
 `default_nettype none
 
 module RM_IHPSG13_2P_512x16_c2_bm_bist (
@@ -22,17 +24,20 @@ module RM_IHPSG13_2P_512x16_c2_bm_bist (
 	input  wire [15:0] B_BIST_DIN, B_BIST_BM
 );
 	reg [15:0] mem [0:511];
-	(* anyseq *) wire [15:0] junk_a, junk_b;
+	(* anyseq *) wire [15:0] junk_a, junk_b, junk_m;
+	wire wa = A_MEN && A_WEN, wb = B_MEN && B_WEN;
+	wire [15:0] new_a = (mem[A_ADDR] & ~A_BM) | (A_DIN & A_BM);
+	wire [15:0] new_b = (mem[B_ADDR] & ~B_BM) | (B_DIN & B_BM);
 
 	always @(posedge A_CLK) begin
-		if (A_MEN && A_WEN) mem[A_ADDR] <= A_DIN;
-		if (B_MEN && B_WEN) mem[B_ADDR] <= B_DIN;
-
+		if (wa && wb && A_ADDR == B_ADDR) mem[A_ADDR] <= junk_m;
+		else begin
+			if (wa) mem[A_ADDR] <= new_a;
+			if (wb) mem[B_ADDR] <= new_b;
+		end
 		if (A_MEN && A_REN)
-			A_DOUT <= A_WEN ? A_DIN
-			        : (B_MEN && B_WEN && B_ADDR == A_ADDR) ? junk_a : mem[A_ADDR];
+			A_DOUT <= (wb && B_ADDR == A_ADDR) ? junk_a : wa ? new_a : mem[A_ADDR];
 		if (B_MEN && B_REN)
-			B_DOUT <= B_WEN ? B_DIN
-			        : (A_MEN && A_WEN && A_ADDR == B_ADDR) ? junk_b : mem[B_ADDR];
+			B_DOUT <= (wa && A_ADDR == B_ADDR) ? junk_b : wb ? new_b : mem[B_ADDR];
 	end
 endmodule

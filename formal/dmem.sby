@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 14
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -DSYNTHESIS sram_stub.v
+read -formal dmem.v dmem_fv.sv
+prep -top dmem_fv
+
+[files]
+../src/dmem.v
+sram_stub.v
+dmem_fv.sv
