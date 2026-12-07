@@ -11,7 +11,7 @@
 `default_nettype none
 
 module tt_um_bruhmastir_flexpio #(
-	parameter DM_AW = 10   // data memory: 10 = 1 KB (2P_512x16), 11 = 2 KB (2P_1024x16)
+	parameter DM_AW = 11   // data memory: 10 = 1 KB (2P_512x16), 11 = 2 KB (2P_1024x16)
 ) (
 	input  wire [7:0] ui_in,
 	output wire [7:0] uo_out,
