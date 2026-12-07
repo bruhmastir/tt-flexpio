@@ -103,6 +103,8 @@
   "//magic_drc": "Magic cannot check the SRAM bit cells; KLayout DRC and the TT precheck check the final GDS.",
   "RUN_MAGIC_DRC": 0,
   "//halo": "15 um (was 2, 2026-12-07): keeps cells back from the macros' pin edges, where Metal3 overflowed most.",
+  "//obstructions": "No cells (2026-12-07) in the left part of the 260 um window between u_imem0 and u_dmem, nor in the pocket left of u_dmem: with logic there, its traffic to the rest of the die had to squeeze through the window (run a3cb2c8: 3,650 overflows, all at x 300-600). The window now carries only the macros' pin wires.",
+  "FP_OBSTRUCTIONS": [[2.88, 225.0, 500.0, 482.0], [2.88, 484.0, 156.0, 706.86]],
   "FP_MACRO_HORIZONTAL_HALO": 15,
   "FP_MACRO_VERTICAL_HALO": 15,
   "GRT_MACRO_EXTENSION": 2,
