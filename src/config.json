@@ -20,8 +20,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "//density": "30 (60 -> 45 -> 30, 2026-12-07): v3 global routing overflowed on Metal3, the only horizontal signal layer, with the logic bunched in the middle and space left empty; spread it.",
-  "PL_TARGET_DENSITY_PCT": 30,
+  "//density": "25 (60 -> 45 -> 30 -> 25, 2026-12-07): v3 global routing overflowed on Metal3, the only horizontal signal layer, with the logic bunched in the middle and space left empty; spread it.",
+  "PL_TARGET_DENSITY_PCT": 25,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -98,8 +98,9 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "//magic_drc": "Magic cannot check the SRAM bit cells; KLayout DRC and the TT precheck check the final GDS.",
   "RUN_MAGIC_DRC": 0,
-  "FP_MACRO_HORIZONTAL_HALO": 2,
-  "FP_MACRO_VERTICAL_HALO": 2,
+  "//halo": "15 um (was 2, 2026-12-07): keeps cells back from the macros' pin edges, where Metal3 overflowed most.",
+  "FP_MACRO_HORIZONTAL_HALO": 15,
+  "FP_MACRO_VERTICAL_HALO": 15,
   "GRT_MACRO_EXTENSION": 2,
   "MAGIC_MACRO_STD_CELL_SOURCE": "PDK",
   "MAGIC_EXT_ABSTRACT_CELLS": ["RM_IHPSG13_.*"],
