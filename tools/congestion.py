@@ -7,7 +7,7 @@ E=[]
 for m in re.finditer(r'violation type: (\w+) congestion\s+srcs:([^\n]*)\s+comment: capacity:(\d+) usage:(\d+) overflow:(\d+)\s+bbox = \(([\d.]+), ([\d.]+)\) - \(([\d.]+), ([\d.]+)\)',r):
     d,src,cap,use,ov,x0,y0,x1,y1=m.groups()
     E.append(dict(dir=d,nets=re.findall(r'net:(\S+)',src),cap=int(cap),use=int(use),ov=int(ov),x=(float(x0)+float(x1))/2,y=(float(y0)+float(y1))/2))
-M=[('dmem',653.28,483.84,402.61,219.77),('imem0',16.8,3.78,685.49,219.77),('imem1',1024.56,3.78,685.49,219.77)]
+M=[('dmem',158.24,483.84,402.61,219.77),('imem0',16.8,3.78,685.49,219.77),('imem1',1024.56,3.78,685.49,219.77)]
 def where(e):
     for n,x,y,w,h in M:
         if x<=e['x']<x+w and y<=e['y']<y+h:
