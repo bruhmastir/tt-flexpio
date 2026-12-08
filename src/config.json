@@ -35,6 +35,9 @@
 
   "//post_grt_timing": "Repair setup again after global routing, on its wire estimates (2026-12-08): before this the last setup repair ran after CTS on placement estimates, which saw -0.6 ns at the slow corner where sign-off found -6.9 ns.",
   "RUN_POST_GRT_RESIZER_TIMING": 1,
+  "//setup_margin": "The resizer's wire estimates are far too optimistic here (LAYERS_RC is empty, so it uses the LEF RC): run 510be9a estimated +6.0 ns at the typical corner after the post-GRT repair, where sign-off found +2.7 (and -5.6 at the slow corner, estimated +0.07). Until the RC is calibrated, ask for margin instead (2026-12-08 trial).",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 4,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 6,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
