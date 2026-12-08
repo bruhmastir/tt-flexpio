@@ -136,7 +136,7 @@
   "FP_SIZING": "absolute",
 
   "//grt_congestion": "1 again (2026-12-07): with the floorplan obstructions global routing ends with only 39 overflows (run e799a24), which detailed routing should clear. Was 0 while runs left thousands, so they stopped after global routing instead of at the 6 h CI limit.",
-  "GRT_ALLOW_CONGESTION": 1,
+  "GRT_ALLOW_CONGESTION": 0,
 
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
