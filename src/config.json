@@ -104,7 +104,7 @@
   "RUN_MAGIC_DRC": 0,
   "//halo": "15 um (was 2, 2026-12-07): keeps cells back from the macros' pin edges, where Metal3 overflowed most.",
   "//obstructions": "No cells (2026-12-07) in the left part of the 260 um window between u_imem0 and u_dmem, nor in the pocket left of u_dmem: with logic there, its traffic to the rest of the die had to squeeze through the window (run a3cb2c8: 3,650 overflows, all at x 300-600). The window now carries only the macros' pin wires.",
-  "FP_OBSTRUCTIONS": [[638.0, 225.0, 717.0, 319.5], [1009.0, 225.0, 1071.0, 319.5]],
+  "FP_OBSTRUCTIONS": [[2.88, 225.0, 717.0, 319.5], [1009.0, 225.0, 1721.28, 319.5]],
   "FP_MACRO_HORIZONTAL_HALO": 15,
   "FP_MACRO_VERTICAL_HALO": 15,
   "GRT_MACRO_EXTENSION": 2,
