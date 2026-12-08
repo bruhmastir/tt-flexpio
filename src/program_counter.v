@@ -46,11 +46,18 @@ module program_counter (
 	wire [8:0] target      = o_ret ? ret0 : take ? ir[8:0] : pc_inc;
 	wire [8:0] resume_addr = valid_e ? pc_e : fa;
 
-	assign fetch_addr = restart  ? 9'd0
-	                  : resume   ? resume_addr
-	                  : redirect ? target
-	                  : advance  ? (dv ? fa + 9'd1 : fa)
-	                  :            fa;
+	// finish (late: it comes from the stall logic) selects last; the other choices are made from
+	// early signals (timing, 2026-12-08). Same addresses as the priority chain restart > resume >
+	// redirect > advance > hold: when finish is set, valid_e is set and ld2 is clear, so advance is
+	// !o_ctl and redirect is o_ctl.
+	wire [8:0] fa_next     = dv ? fa + 9'd1 : fa;
+	wire [8:0] addr_finish = o_ctl ? target : fa_next;
+	wire [8:0] addr_wait   = (ld2 || !valid_e) ? fa_next : fa;
+	assign fetch_addr = restart ? 9'd0
+	                  : resume  ? resume_addr
+	                  : !run    ? fa
+	                  : finish  ? addr_finish
+	                  :           addr_wait;
 
 	always @(posedge clk or negedge rst_n) begin
 		if (!rst_n) begin
