@@ -234,24 +234,38 @@ module core #(
 	);
 
 	// ------------------------------------------------------------------ register write (one port)
+	// The address and data are chosen from the opcode alone; only the enable waits for finish
+	// (timing, 2026-12-08: finish comes from the stall logic late in the cycle, and gating the data
+	// mux with it put the stall logic in front of all 16 data bits). Same writes as before: the
+	// data only matters when the enable is set.
 	always @(*) begin
-		wr_en = 1'b0; wr_a = f_rd; wr_d = alu_y;
+		wr_a = f_rd; wr_d = alu_y;
 		if (ld2) begin
-			wr_en = 1'b1; wr_a = ld_rd; wr_d = ld_val;
-		end else if (finish_ld1 && ir[4]) begin                   // LOAD +: Ra += 1 or 2 now
-			wr_en = 1'b1; wr_a = f_ra; wr_d = ra + (ir[3] ? 16'd2 : 16'd1);
-		end else if (finish) begin
-			if (o_ldi)                begin wr_en = 1'b1; wr_d = ir[15:0]; end
-			else if (o_mov)           begin wr_en = 1'b1; wr_d = ra; end
-			else if (o_alu || o_alui) wr_en = alu_wr;
-			else if (o_djnz)          begin wr_en = 1'b1; wr_a = b_ra; wr_d = dec; end
-			else if (o_store && ir[4]) begin wr_en = 1'b1; wr_a = f_ra; wr_d = ra + (ir[3] ? 16'd2 : 16'd1); end
-			else if (o_in_p || o_in_pi) begin wr_en = 1'b1; wr_d = {8'd0, gpins & (o_in_pi ? ir[14:7] : ra[7:0])}; end
-			else if (o_in_s)          begin wr_en = 1'b1; wr_d = s_rx; end
-			else if (o_wt && w_to)    begin wr_en = 1'b1; wr_d = w_left; end
-			else if (o_recv)          begin wr_en = mbox_recv_wr; wr_d = mbox_recv_data; end
-			else if (o_mbox)          begin wr_en = 1'b1; wr_d = {8'd0, ir[0] ? mbox_out_map : mbox_in_map}; end
-			else if (o_pinown)        begin wr_en = 1'b1; wr_d = {8'd0, own_held}; end
+			wr_a = ld_rd; wr_d = ld_val;
+		end else if (o_load) begin                                // LOAD +: Ra += 1 or 2 now
+			wr_a = f_ra; wr_d = ra + (ir[3] ? 16'd2 : 16'd1);
+		end else if (o_ldi)                wr_d = ir[15:0];
+		else if (o_mov)                    wr_d = ra;
+		else if (o_alu || o_alui)          wr_d = alu_y;
+		else if (o_djnz)                   begin wr_a = b_ra; wr_d = dec; end
+		else if (o_store)                  begin wr_a = f_ra; wr_d = ra + (ir[3] ? 16'd2 : 16'd1); end
+		else if (o_in_p || o_in_pi)        wr_d = {8'd0, gpins & (o_in_pi ? ir[14:7] : ra[7:0])};
+		else if (o_in_s)                   wr_d = s_rx;
+		else if (o_wt)                     wr_d = w_left;
+		else if (o_recv)                   wr_d = mbox_recv_data;
+		else if (o_mbox)                   wr_d = {8'd0, ir[0] ? mbox_out_map : mbox_in_map};
+		else if (o_pinown)                 wr_d = {8'd0, own_held};
+	end
+	always @(*) begin
+		wr_en = 1'b0;
+		if (ld2)                           wr_en = 1'b1;
+		else if (finish_ld1)               wr_en = ir[4];
+		else if (finish) begin
+			if (o_ldi || o_mov || o_djnz || o_in_p || o_in_pi || o_in_s || o_mbox || o_pinown) wr_en = 1'b1;
+			else if (o_alu || o_alui)      wr_en = alu_wr;
+			else if (o_store)              wr_en = ir[4];
+			else if (o_wt)                 wr_en = w_to;
+			else if (o_recv)               wr_en = mbox_recv_wr;
 		end
 	end
 
