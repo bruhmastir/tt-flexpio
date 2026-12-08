@@ -21,8 +21,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "//density": "45 (60 -> 45 -> 30 -> 25 -> 30 -> 40 -> 45; below 36 global placement raises it to 36 on v3-2k (GPL-0302), so 25 and 30 placed alike; v3-2k 2026-12-08: raised again step by step once the stacked layout routed with 0 overflow): v3 global routing overflowed on Metal3, the only horizontal signal layer, with the logic bunched in the middle and space left empty; spread it.",
-  "PL_TARGET_DENSITY_PCT": 45,
+  "//density": "50 (60 -> 45 -> 30 -> 25 -> 30 -> 40 -> 45 -> 50; below 36 global placement raises it to 36 on v3-2k (GPL-0302), so 25 and 30 placed alike; v3-2k 2026-12-08: raised again step by step once the stacked layout routed with 0 overflow): v3 global routing overflowed on Metal3, the only horizontal signal layer, with the logic bunched in the middle and space left empty; spread it.",
+  "PL_TARGET_DENSITY_PCT": 50,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
