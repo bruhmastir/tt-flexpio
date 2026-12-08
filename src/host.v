@@ -239,7 +239,12 @@ module host #(
 	end
 	assign dm_addr = dm_wr ? dm_waddr : addr;
 	assign dm_rd   = r_pend && !dm_wr;
-	assign restart = (byte_in && act_restart) ? rx_byte[1:0] : 2'b00;
+	// RESTART is registered (timing, 2026-12-08): decoding it from rx in the same cycle and sending it
+	// into both cores' fetch and stall logic was the slowest path on the chip. The pulse now comes one
+	// clock after the byte, and halted is cleared at the same edge as before relative to the pulse
+	// (the core sees restart while still halted), so the core never runs a cycle in between.
+	reg [1:0] restart_q;
+	assign restart = restart_q;
 	assign pins_cfg_we   = byte_in && act_cfg_w && creg < 8'd4;
 	assign pins_cfg_reg  = creg[1:0];
 	assign pins_cfg_data = rx_byte;
@@ -250,12 +255,14 @@ module host #(
 			dm_waddr <= 11'd0; im_acc <= 32'd0;
 			cmd <= 8'd0; idx <= 6'd0; addr <= 11'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
 			r_pend <= 1'b0; r_buf_v <= 1'b0; r_marked <= 1'b0; r_buf <= 8'd0;
-			flags <= 8'd0; halted <= 2'b11; ss_base <= 10'd0;
+			flags <= 8'd0; halted <= 2'b11; ss_base <= 10'd0; restart_q <= 2'b00;
 			im_wr <= 1'b0; im_core <= 1'b0; im_addr <= 9'd0; im_data <= 32'd0;
 			dm_wr <= 1'b0; dm_wdata <= 8'd0;
 		end else begin
 			cs_q  <= cs_n;
 			sck_q <= sck;
+			restart_q <= (byte_in && act_restart) ? rx_byte[1:0] : 2'b00;
+			if (restart_q != 2'b00) halted <= halted & ~restart_q;
 
 			// memory handshakes
 			if (im_wr && im_ack[im_core]) im_wr <= 1'b0;
@@ -300,7 +307,6 @@ module host #(
 					end
 					if (act_halt)  halted <= halted | rx_byte[1:0];
 					if (act_run)   halted <= halted & ~rx_byte[1:0];
-					if (act_restart) halted <= halted & ~rx_byte[1:0];
 					if (act_cfg_w) case (creg)
 						8'h04: ss_base[4:0] <= rx_byte[4:0];
 						8'h05: ss_base[9:5] <= rx_byte[4:0];
