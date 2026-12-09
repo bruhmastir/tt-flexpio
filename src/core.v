@@ -82,8 +82,8 @@ module core #(
 	output wire [7:0]  c2h_data,
 	output wire        h2c_rd,        // PULL finishes: drop the head byte
 	output wire        irq_set,       // IRQ finishes
-	input  wire [31:0] crc_poly,      // CRC unit config (host 0x10-0x14, shared by the cores)
-	input  wire [7:0]  crc_mode,
+	input  wire [31:0] crc_poly,      // CRC unit config (host 0x10-0x17, shared by the cores)
+	input  wire [31:0] crc_init,
 	input  wire [7:0]  mbox_in_map,
 	input  wire [7:0]  mbox_out_map,
 
@@ -263,12 +263,12 @@ module core #(
 
 	// ------------------------------------------------------------------ mailbox
 	// ------------------------------------------------------------------ CRC unit (helper 1)
-	wire        crc_busy, s_feed, s_feed_bit;
+	wire        crc_busy, s_feed, s_feed_bit, s_feed_lsb;
 	wire [31:0] crc_val;
 	crc_unit u_crc (
-		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .mode(crc_mode),
-		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .clr(finish && o_crcrd && ir[1]),
-		.feed(s_feed), .feed_bit(s_feed_bit), .busy(crc_busy), .value(crc_val)
+		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .init(crc_init),
+		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .lsb(ir[4]), .clr(finish && o_crcrd && ir[1]),
+		.feed(s_feed), .feed_bit(s_feed_bit), .feed_lsb(s_feed_lsb), .busy(crc_busy), .crc(crc_val)
 	);
 
 	assign c2h_wr   = finish && o_push;
@@ -290,7 +290,7 @@ module core #(
 		.data_pin(ir[18:14]), .clk_pin(ir[13:9]), .bit_count(ir[8:5]), .flags(ir[3:0]),
 		.tx_data(rc), .pins(pins_in),
 		.stall(s_stall), .busy(s_busy), .rate_m1_o(rate_m1), .rx_data(s_rx),
-		.alt_sel(alt_sel), .alt_out(alt_out), .crc_feed(s_feed), .crc_bit(s_feed_bit)
+		.alt_sel(alt_sel), .alt_out(alt_out), .crc_feed(s_feed), .crc_bit(s_feed_bit), .crc_lsb(s_feed_lsb)
 	);
 
 	// ------------------------------------------------------------------ register write (one port)
