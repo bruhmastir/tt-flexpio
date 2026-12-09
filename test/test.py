@@ -480,9 +480,10 @@ more:   SEND 1, R2
 full:   BRQ MSG, 1, got
         JMP full
 got:    RECV R5, 1
-        BRQ HDATA, 0, bad
-        BRQ HROOM, 0, bad
-        LDI R6, 1
+        BRQ HDATA, 0, bad                 ; no host data
+        BRQ HROOM, 0, ok                  ; the empty FIFO to the host has room
+        JMP bad
+ok:     LDI R6, 1
 end:    JMP end
 bad:    LDI R6, 99
         JMP bad
@@ -1781,6 +1782,123 @@ def usb_stuff_count(pid, payload):
             else:
                 ones = 0
     return n
+
+
+@cocotb.test()
+async def test_usb_ls_tx_helpers(dut):
+    """Helper 2 + helper 1: the same low-speed USB packets as test_usb_ls_tx, but the serial unit
+    does NRZI, bit stuffing, the D+/D- pair and the EOP, chained byte to byte on the 40-clock grid,
+    and the CRC unit computes CRC16 (one program, one core; the payload comes from the host FIFO)."""
+    h = await setup(dut)
+    await h.write_cfg(0x10, [0x05, 0x80, 0, 0, 0xEF])   # CRC-16/USB: 0x8005, 16 bits, reflected, ~init, ~out
+    await h.load(0, """
+        PINOWN R6, UIO, CLAIM, 0x03 ; D+ (uio0) and D- (uio1)
+        LDI   R5, 3
+        RATE  40
+        SERMODE STUFF, DIFF, CHAIN
+wait:   BRQ   HDATA, 0, go          ; a packet: PID, count, then the payload bytes
+        JMP   wait
+go:     PULL  R1                    ; PID
+        PULL  R2                    ; payload length
+        CRCRD R0, L, CLR
+        LDI   R3, 0x02
+        OUT_P R3, R5                ; idle J (D- high) before SYNC
+        DELAY 30
+        LDI   R4, 0x80
+        OUT_S R4, 1, 8, PAIR 0      ; SYNC: the serial unit drives D- and its complement on D+
+        OUT_P R0, R0, Z             ; the core lets go: the pins follow the serial unit until it ends
+        OUT_S R1, 1, 8, PAIR 0      ; PID
+        BR    EQ, R2, 0, crc
+byte:   PULL  R1
+        CRC   R1, 8
+        OUT_S R1, 1, 8, PAIR 0
+        DJNZ  R2, byte
+crc:    CRCRD R7, L
+        OUT_S R7, 1, 8, PAIR 0
+        SWAP  R7, R7
+        OUT_S R7, 1, 8, PAIR 0
+        OUT_S R0, 1, 2, PAIR 0, SE0 ; EOP: SE0 for 2 bits
+        LDI   R4, 1
+        OUT_S R4, 1, 1, PAIR 0      ; then J for 1 bit (NRZI 1: the line stays at J); then released
+        JMP   wait
+    """)
+    await h.run(1)
+    rng = random.Random(7)
+    packets = [(0xC3, [0xFC, 0xFF, 0x48]), (0x4B, []), (0xC3, [0xFF] * 8),
+               (0x4B, [rng.randrange(256) for _ in range(6)])]
+    for pid, payload in packets:
+        cap = cocotb.start_soon(usb_capture(dut, 12000))
+        await h.push(0, [pid, len(payload)] + payload)
+        line = await cap
+        got, n_stuffed, errs = usb_decode(line)
+        crc = crc16_usb(bytes(payload))
+        assert not errs, (pid, payload, errs)
+        assert got == [0x80, pid] + payload + [crc & 0xFF, crc >> 8], (got, pid, payload)
+        assert n_stuffed == usb_stuff_count(pid, payload)
+
+
+def usb_line_bits(pid, payload):
+    """Line levels of D- per bit (NRZI from J = 1, stuffed), for SYNC, PID, payload, CRC16."""
+    crc = crc16_usb(bytes(payload))
+    lvl, ones, out = 1, 0, []
+    for b in [0x80, pid] + list(payload) + [crc & 0xFF, crc >> 8]:
+        for k in range(8):
+            bit = (b >> k) & 1
+            if not bit:
+                lvl ^= 1
+            out.append(lvl)
+            ones = ones + 1 if bit else 0
+            if ones == 6:
+                lvl ^= 1
+                out.append(lvl)
+                ones = 0
+    return out
+
+
+@cocotb.test()
+async def test_usb_ls_rx_helpers(dut):
+    """Helper 2 receive: NRZI decode, unstuffing, SE0 end of packet, CRC feed and resync. The
+    sender runs at 41 clocks per bit against RATE 40 (2.5 % off): without resync on the line edges
+    the sample point would drift out of the bit within a packet."""
+    h = await setup(dut)
+    await h.write_cfg(0x10, [0x05, 0x80, 0, 0, 0xEF])   # CRC-16/USB
+    await h.load(0, """
+        LDI   R4, 0x100
+        RATE  40
+        SERMODE STUFF, SE0, RESYNC
+w:      IN_P  R1, UIO, 2            ; wait for D- low: the first K of SYNC
+        BR    NE, R1, 0, w
+        IN_S  R1, 1, 8, PAIR 0      ; SYNC (D- data, D+ for SE0)
+        STORE R1, [R4]+
+        IN_S  R1, 1, 8, PAIR 0      ; PID
+        STORE R1, [R4]+
+        SERMODE STUFF, SE0, RESYNC, CRC
+        CRCRD R0, L, CLR
+d:      IN_S  R1, 1, 8, PAIR 0
+        BRBIT R1, 15, 1, eop        ; SE0: end of packet
+        STORE R1, [R4]+
+        JMP   d
+eop:    CRCRD R7, L                 ; the CRC over payload + CRC16
+        SUB   R4, R4, 0x100
+end:    JMP   end
+    """)
+    rng = random.Random(11)
+    for pid, payload in [(0xC3, [0xFC, 0xFF, 0x48]), (0x4B, [0xFF] * 8),
+                         (0xC3, [rng.randrange(256) for _ in range(8)]), (0x4B, [])]:
+        dut.uio_in.value = 0b10                    # idle J (D- high, D+ low) before the core starts
+        await ClockCycles(dut.clk, 10)
+        await h.restart(1)
+        await ClockCycles(dut.clk, 200)
+        for lv in usb_line_bits(pid, payload) + ["se0", "se0", 1]:
+            dut.uio_in.value = 0b00 if lv == "se0" else (0b10 if lv else 0b01)
+            await ClockCycles(dut.clk, int(os.environ.get("USB_BIT", "41")))
+        await ClockCycles(dut.clk, 100)
+        crc = crc16_usb(bytes(payload))
+        want = [0x80, pid] + payload + [crc & 0xFF, crc >> 8]
+        r = (await h.peek(0))["regs"]
+        assert r[4] == len(want), (pid, payload, r[4])
+        assert await h.read_dmem(0x100, len(want)) == want
+        assert r[7] == crc16_usb(bytes(payload + [crc & 0xFF, crc >> 8])), f"{r[7]:#x}"
 
 
 @cocotb.test()

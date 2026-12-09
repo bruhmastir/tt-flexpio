@@ -24,7 +24,8 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     OUT_I  val, mask [, mode]            v2 form: every masked uio pin = val (0/1)
     PINOWN Rd, G, CLAIM | FREE, Rmask | #mask   Rd = pins of G this core holds afterwards
     IN_S   Rd, pin, bits [, MSB|LSB] [, CLK [n]] [, CPOL] [, CPHA]
-    OUT_S  Rs, pin, bits [, ...same flags]
+    OUT_S  Rs, pin, bits [, ...same flags] [, PAIR n] [, SE0]   (PAIR: the second pin of SERMODE DIFF;
+           SE0: with SERMODE DIFF, both pins low for the bits = USB end of packet)
            pin numbers 0-7 uio, 8-15 uo, 16-23 ui (or UIO3, UO1, UI4); bits 1..16.
            CLK n drives the clock on pin n; plain CLK (the v2 form) means pin + 1 for OUT_S and
            pin - 1 for IN_S, so OUT_S on p and IN_S on p + 2 share one clock pin.
@@ -42,6 +43,7 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
                     while full / empty; FSTAT IN = bytes from the host, OUT = free slots to it)
     CRC Rs, n       CRCRD Rd, L|H[, CLR]    (CRC unit: shift n = 1-16 bits of Rs in, 1 per clock in
                     the background; read 16 bits of the result, CLR restarts it; config 0x10-0x14)
+    SERMODE PLAIN|NRZI|STUFF|MANCH[, DIFF][, CRC][, SE0][, CHAIN][, RESYNC]   serial line coding (serial_unit.v)
   Data and ALU:
     LDI    Rd, imm16 | label
     MOV    Rd, Ra
@@ -58,8 +60,8 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
                                          from core k waiting / room in the queue to core k
     NOP
 
-Numbers: 12, 0x0C, 0b1100, or a .equ name. Deferred instructions
-(SERMODE) are rejected until they exist. v2 instructions whose meaning changed
+Numbers: 12, 0x0C, 0b1100, or a .equ name. Every reserved helper
+instruction now exists. v2 instructions whose meaning changed
 (PAGE, JMPA, JMPB, the 3-register STORE, the L/H LOAD, the 2-register RATE, the v2 PINOWN) are
 rejected with a hint.
 """
@@ -92,7 +94,7 @@ CONDS = {k[5:]: v for k, v in ISA.items() if k.startswith("COND_")}
 MODES = {k[5:]: v for k, v in ISA.items() if k.startswith("MODE_")}
 GROUPS = {"UIO": ISA["G_UIO"], "UO": ISA["G_UO"], "UI": ISA["G_UI"], "G0": 0, "G1": 1, "G2": 2}
 
-DEFERRED = {"SERMODE"}
+DEFERRED = set()
 QCONDS = {"HDATA": 0, "HROOM": 1, "MSG": 2, "ROOM": 3}
 V2_ONLY = {
     "PAGE": "v3 has no pages: every jump reaches all 512 words",
@@ -104,7 +106,7 @@ SHIFTS = ("SHL", "SHR", "ROL", "ROR")
 UNARY = ("NOT", "SWAP", "BREV", "BREVB", "PAR")
 MNEMONICS = {"NOP", "IN_P", "OUT_P", "OUT_I", "PINOWN", "IN_S", "OUT_S", "RATE", "WAIT", "DELAY",
              "LOAD", "LOAD.W", "STORE", "STORE.W", "SEND", "RECV", "MBOX", "CSTORE", "LDI", "MOV",
-             "PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD",
+             "PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD", "SERMODE",
              "JMP", "CALL", "RET", "BR", "BRBIT", "DJNZ", "JMPR", "BRQ"} | set(BINARY) | set(SHIFTS) | set(UNARY)
 
 
@@ -341,19 +343,24 @@ def _encode(no, op, args, symbols):
                 pass
             elif f == "CLK":
                 flags |= 1 << ISA["SF_CLK"]
-                if i + 1 < len(rest) and rest[i + 1].upper() not in ("MSB", "LSB", "CLK", "CPOL", "CPHA"):
+                if i + 1 < len(rest) and rest[i + 1].upper() not in ("MSB", "LSB", "CLK", "CPOL", "CPHA", "PAIR", "SE0"):
                     cpin = pin(rest[i + 1])
                     i += 1
                 else:                                       # v2 form: OUT_S clocks pin + 1, IN_S pin - 1
                     cpin = dpin + 1 if op == "OUT_S" else dpin - 1
                     if not 0 <= cpin <= 23:
                         err(f"CLK without a pin means pin {'+' if op == 'OUT_S' else '-'} 1 (v2): no such pin")
-            elif f == "CPOL":
+            elif f == "PAIR":                               # second pin without a clock (SERMODE DIFF / SE0)
+                if i + 1 >= len(rest):
+                    err("PAIR needs a pin")
+                cpin = pin(rest[i + 1])
+                i += 1
+            elif f in ("CPOL", "SE0"):                      # SE0: SERMODE DIFF, clock off: send SE0
                 flags |= 1 << ISA["SF_CPOL"]
             elif f == "CPHA":
                 flags |= 1 << ISA["SF_CPHA"]
             else:
-                err(f"unknown flag '{rest[i]}' (MSB, LSB, CLK [pin], CPOL, CPHA)")
+                err(f"unknown flag '{rest[i]}' (MSB, LSB, CLK [pin], CPOL, CPHA, PAIR pin, SE0)")
             i += 1
         return word(op, (r << RD) | (dpin << 14) | (cpin << 9) | ((bits & 15) << 5) | flags)
 
@@ -453,6 +460,23 @@ def _encode(no, op, args, symbols):
                 err(f"unknown option '{args[2]}' (use CLR)")
             clr = 2
         return word("CRCRD", (reg(args[0]) << RD) | (h == "H") | clr)
+
+    if op == "SERMODE":
+        # SERMODE PLAIN|NRZI|STUFF|MANCH[, DIFF][, CRC][, SE0]  or  SERMODE #value
+        if not args:
+            err("needs a line code (PLAIN, NRZI, STUFF, MANCH) and options, or a number")
+        codes = {"PLAIN": 0, "NRZI": 1, "STUFF": 2, "MANCH": 3}
+        opts = {"DIFF": 4, "CRC": 8, "SE0": 16, "CHAIN": 32, "RESYNC": 64}
+        if args[0].upper() in codes:
+            v = codes[args[0].upper()]
+            for a in args[1:]:
+                if a.upper() not in opts:
+                    err(f"unknown SERMODE option '{a}' (use DIFF, CRC, SE0, CHAIN, RESYNC)")
+                v |= opts[a.upper()]
+        else:
+            need(1)
+            v = num(args[0].lstrip("#"), 0, 255, "mode")
+        return word("SERMODE", v)
 
     if op == "IRQ":
         need(0)
