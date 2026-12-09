@@ -243,6 +243,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-08, Claude (user asked the GDS/timing session to fix v3 setup timing on its own branch): found that the last setup repair ran on placement estimates (-0.6 ns) where sign-off found -6.9 ns, turned on the post-global-route timing repair in `config.json`, and made the register-file write registered with a read bypass (`regfile.v`, same cycle counts); all 35 cocotb tests pass.
   - 2026-12-08, Claude (user asked for at least +3 ns setup at the slow corner): found the slowest path started at the host's SPI byte and decoded RESTART into both cores in one cycle; registered the restart pulse in `host.v` (one clock later, halted cleared with it, so a core never runs a cycle in between); all 35 cocotb tests pass.
   - 2026-12-08, Claude: made the late `finish` signal select last in the next-fetch-address mux (`program_counter.v`) and gate only the register write enable, not the 16-bit write-data mux (`core.v`); same behaviour, all 35 cocotb tests pass.
+  - 2026-12-09, Claude (user: make the v3-2k/v3-timing merge the base and keep improving timing): on branch `v3-opread`, read Ra/Rb one cycle early into flops (`regfile.v`, index from the memory output when the instruction register loads, `core.v`), with this cycle's write passed through, so the ALU starts from a flop; all 35 cocotb tests pass.
 
 ## Program loader (protocol decided 2026-12-01)
 
