@@ -27,7 +27,7 @@ module imem_fv (
 	wire        host_ack;
 	imem #(.ID(3'd1)) dut (.clk(clk), .rst_n(rst_n), .fetch_addr(fetch_addr), .fetch_data(fetch_data),
 		.cs_we(cs_we), .cs_core(cs_core), .cs_addr(cs_addr), .cs_data(cs_data), .collision(collision),
-		.host_wr(host_wr), .host_addr(host_addr), .host_data(host_data), .host_ack(host_ack), .rd_data());
+		.host_wr(host_wr), .host_addr(host_addr), .host_data(host_data), .host_ack(host_ack), .host_rd(1'b0), .host_raddr(9'd0), .host_rd_ack(), .rd_data());
 
 	(* anyconst *) wire [8:0] fa;
 	always @(*) begin

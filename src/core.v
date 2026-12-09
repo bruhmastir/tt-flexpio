@@ -72,6 +72,16 @@ module core #(
 	input  wire        mbox_recv_stall,
 	input  wire        mbox_recv_wr,
 	input  wire [15:0] mbox_recv_data,
+	// Host FIFOs (fifo8.v in project.v): all status from registered counts
+	input  wire [7:0]  h2c_head,      // host-to-core FIFO: oldest byte
+	input  wire        h2c_empty,
+	input  wire [3:0]  h2c_level,
+	input  wire        c2h_full,      // core-to-host FIFO
+	input  wire [3:0]  c2h_level,
+	output wire        c2h_wr,        // PUSH finishes: c2h_data into the core-to-host FIFO
+	output wire [7:0]  c2h_data,
+	output wire        h2c_rd,        // PULL finishes: drop the head byte
+	output wire        irq_set,       // IRQ finishes
 	input  wire [7:0]  mbox_in_map,
 	input  wire [7:0]  mbox_out_map,
 
@@ -97,7 +107,7 @@ module core #(
 	wire        valid_e, run, resume, redirect, advance;
 	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
 	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
-	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq;
 	wire o_ctl, o_bform, o_wt;
 	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
@@ -108,7 +118,7 @@ module core #(
 		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
 		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
 		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
-		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq),
 		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
 	);
 
@@ -147,8 +157,8 @@ module core #(
 	wire [2:0] q_k = ir[19:17];
 	reg        qcond;
 	always @(*) case (ir[22:21])
-		2'd0:    qcond = 1'b0;                        // host data waiting (host FIFOs: not built yet)
-		2'd1:    qcond = 1'b0;                        // room to the host (host FIFOs: not built yet)
+		2'd0:    qcond = !h2c_empty;                  // host data waiting
+		2'd1:    qcond = !c2h_full;                   // room to the host
 		2'd2:    qcond = mbox_in_map[q_k];            // a message from core k is waiting
 		default: qcond = !mbox_out_map[q_k];          // the queue to core k has room
 	endcase
@@ -180,7 +190,8 @@ module core #(
 	);
 
 	wire mb_stall = (o_send && mbox_send_stall) || (o_recv && mbox_recv_stall);
-	wire stalled  = d_stall || w_stall || s_stall || mb_stall || o_load;   // a LOAD always holds once
+	wire hf_stall = (o_push && c2h_full) || (o_pull && h2c_empty);         // host FIFOs
+	wire stalled  = d_stall || w_stall || s_stall || mb_stall || hf_stall || o_load;   // a LOAD always holds once
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
 
@@ -247,6 +258,11 @@ module core #(
 	assign own_free = ir[4];
 
 	// ------------------------------------------------------------------ mailbox
+	assign c2h_wr   = finish && o_push;
+	assign c2h_data = ra[7:0];
+	assign h2c_rd   = finish && o_pull;
+	assign irq_set  = finish && o_irq;
+
 	assign mbox_send_req  = exec && o_send;
 	assign mbox_recv_req  = exec && o_recv;
 	assign mbox_core_sel  = o_send ? ir[21:19] : ir[17:15];
@@ -285,13 +301,15 @@ module core #(
 		else if (o_recv)                   wr_d = mbox_recv_data;
 		else if (o_mbox)                   wr_d = {8'd0, ir[0] ? mbox_out_map : mbox_in_map};
 		else if (o_pinown)                 wr_d = {8'd0, own_held};
+		else if (o_pull)                   wr_d = {8'd0, h2c_head};
+		else if (o_fstat)                  wr_d = {12'd0, ir[0] ? 4'd8 - c2h_level : h2c_level};
 	end
 	always @(*) begin
 		wr_en = 1'b0;
 		if (ld2)                           wr_en = 1'b1;
 		else if (finish_ld1)               wr_en = ir[4];
 		else if (finish) begin
-			if (o_ldi || o_mov || o_djnz || o_in_p || o_in_pi || o_in_s || o_mbox || o_pinown) wr_en = 1'b1;
+			if (o_ldi || o_mov || o_djnz || o_in_p || o_in_pi || o_in_s || o_mbox || o_pinown || o_pull || o_fstat) wr_en = 1'b1;
 			else if (o_alu || o_alui)      wr_en = alu_wr;
 			else if (o_store)              wr_en = ir[4];
 			else if (o_wt)                 wr_en = w_to;

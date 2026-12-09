@@ -21,12 +21,14 @@ module dmem #(
 	input  wire        clk,
 	input  wire        rst_n,
 	input  wire [1:0]  rd,             // per core
-	input  wire [1:0]  wr,
+	input  wire [1:0]  wr_req,         // STORE, before the write-protect check
 	input  wire [21:0] addr,           // 11-bit byte address per core (the low AW bits are used)
 	input  wire [1:0]  word,
 	input  wire [31:0] wdata,          // 16 bits per core (byte access: [7:0])
 	output wire [31:0] rdata,          // the word read in the previous cycle, per core
 	output wire [1:0]  collision,      // pulse, per core
+	input  wire [7:0]  wprot,          // config 0x07: bit 4i + q = core i may write quarter q
+	output wire [1:0]  wp_fault,       // pulse: a STORE into a protected quarter was dropped
 	input  wire        host_rd,
 	input  wire        host_wr,
 	input  wire [10:0] host_addr,
@@ -35,6 +37,12 @@ module dmem #(
 	output wire [7:0]  host_rdata      // the byte, in the cycle after a host_rd was acked
 );
 	localparam WA = AW - 1;            // word address bits
+	// Write protection: a STORE into a quarter its core may not write is dropped (and flagged).
+	// The quarter is the top 2 address bits; the mask comes from config flops.
+	wire [1:0] q0 = addr[AW-1:AW-2], q1 = addr[11+AW-1:11+AW-2];
+	wire       ok0 = wprot[{1'b0, q0}], ok1 = wprot[{1'b1, q1}];
+	wire [1:0] wr = wr_req & {ok1, ok0};
+	assign wp_fault = wr_req & ~{ok1, ok0};
 	wire [WA-1:0] wa0 = addr[AW-1:1], wa1 = addr[11+AW-1:12];
 	wire [15:0] bm0 = word[0] ? 16'hFFFF : addr[0]  ? 16'hFF00 : 16'h00FF;
 	wire [15:0] bm1 = word[1] ? 16'hFFFF : addr[11] ? 16'hFF00 : 16'h00FF;

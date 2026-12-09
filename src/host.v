@@ -13,9 +13,13 @@
 // addrL + bytes, 13 READ_DMEM addrH addrL -> wait bytes 00.., marker 01, bytes, 22 WRITE_CFG reg +
 // bytes, 23 READ_CFG reg -> bytes, 30 HALT mask, 31 RUN mask, 32 RESTART mask, 50 PEEK core ->
 // PC(2) R0-R15(32) status(4) pins(3), 03 READ_IMEM core addrH addrL -> wait bytes 00.., marker 01,
-// 4 bytes per word, 33 STEP mask (each halted core in the mask runs one instruction). Addresses and
-// config registers auto-increment. Unknown and deferred commands (40 PUSH, 41 POP, 60 STATUS) are
-// ignored: the chip sends 00.
+// 4 bytes per word, 33 STEP mask (each halted core in the mask runs one instruction), 40 PUSH core +
+// bytes (into the core's host-to-core FIFO; a byte that finds it full is dropped, HOST_OVERRUN),
+// 41 POP core max -> count, then that many bytes (never waits), 60 STATUS -> halted mask, IRQ flags
+// (cleared by this read), core-to-host FIFO levels {core 1, core 0}, sticky flags. Addresses and
+// config registers auto-increment. Unknown commands are ignored: the chip sends 00.
+// IRQ (config 0x09): uo[7] while CS_N = 1 is high while an enabled IRQ source is set: [1:0] the
+// IRQ instruction of core 0/1, [3:2] core 0/1's core-to-host FIFO holds at least [7:4] bytes.
 // The host never stalls a core: its memory writes wait for a free port (one pending write; a
 // second one arriving meanwhile is dropped and sets HOST_OVERRUN). A READ_DMEM byte that is not
 // ready when its turn comes (a core kept the port busy for a whole byte time) is sent as FF and
@@ -73,12 +77,25 @@ module host #(
 	input  wire [6:0]  uo_owner,  uo_free,
 	output reg  [9:0]  ss_base,
 	output reg  [7:0]  dbg_cfg,       // config 0x08: DBG live view on uo[6:0]
+	output reg  [7:0]  wprot,         // config 0x07: data-memory write protection (1 = may write)
 	input  wire [1:0]  ev_collision,  // pulses per core
-	input  wire [1:0]  ev_pin_fault
+	input  wire [1:0]  ev_pin_fault,
+	input  wire [1:0]  ev_wp_fault,
+
+	// Host FIFOs (per core: [c*8 +: 8] / [c*4 +: 4])
+	output wire [1:0]  h2c_wr,
+	output wire [7:0]  h2c_wdata,
+	input  wire [1:0]  h2c_full,
+	output wire [1:0]  c2h_rd,
+	input  wire [15:0] c2h_head,
+	input  wire [7:0]  c2h_level,
+	input  wire [1:0]  irq_set,       // IRQ instruction finished, per core
+	output reg         irq            // registered; project.v puts it on uo[7] while CS_N = 1
 );
 	localparam C_ID = 8'h9F, C_WIMEM = 8'h02, C_WDMEM = 8'h12, C_RDMEM = 8'h13,
 	           C_WCFG = 8'h22, C_RCFG = 8'h23, C_HALT = 8'h30, C_RUN = 8'h31, C_RESTART = 8'h32,
-	           C_PEEK = 8'h50, C_RIMEM = 8'h03, C_STEP = 8'h33;
+	           C_PEEK = 8'h50, C_RIMEM = 8'h03, C_STEP = 8'h33, C_PUSH = 8'h40, C_POP = 8'h41,
+	           C_STATUS = 8'h60;
 
 	// ---- bit level ----
 	reg       cs_q, sck_q;
@@ -104,10 +121,15 @@ module host #(
 	reg [31:0] r_word;          // READ_IMEM: the word being sent
 	reg [10:0] dm_waddr;
 	reg [31:0] im_acc;          // WRITE_IMEM: the word being received
-	reg [1:0]  ev_coll_q, ev_fault_q;
+	reg [1:0]  ev_coll_q, ev_fault_q, ev_wp_q;
 	reg [7:0]  flags;        // sticky: per core 3i collision, 3i+1 pin fault, 3i+2 write-protect; 7 overrun
 
 	wire [7:0] status_byte = {|flags, 3'd0, 2'b00, halted};
+	reg  [1:0] irq_f;           // IRQ instruction flags, per core (cleared by STATUS)
+	reg  [7:0] irq_cfg;         // config 0x09
+	wire [3:0] pop_lvl  = tcore ? c2h_level[7:4] : c2h_level[3:0];
+	wire [7:0] pop_head = tcore ? c2h_head[15:8] : c2h_head[7:0];
+	wire       h2c_full_t = tcore ? h2c_full[1] : h2c_full[0];
 
 	// Number of argument bytes per command (data starts at idx == nargs + 1)
 	reg [2:0] nargs;
@@ -115,7 +137,8 @@ module host #(
 		case (cmd)
 			C_WIMEM, C_RIMEM:         nargs = 3'd3;
 			C_WDMEM, C_RDMEM:         nargs = 3'd2;
-			C_WCFG, C_RCFG, C_HALT, C_RUN, C_RESTART, C_PEEK, C_STEP: nargs = 3'd1;
+			C_WCFG, C_RCFG, C_HALT, C_RUN, C_RESTART, C_PEEK, C_STEP, C_PUSH: nargs = 3'd1;
+			C_POP:                    nargs = 3'd2;
 			default:                  nargs = 3'd0;
 		endcase
 	end
@@ -125,7 +148,7 @@ module host #(
 	reg [10:0] n_addr;
 	reg [1:0]  n_wsub;
 	reg        n_tcore, n_rpend, n_marked, take_buf, act_halt, act_run, act_restart, act_cfg_w, act_step;
-	reg        n_imw, n_dmw, ovr;
+	reg        n_imw, n_dmw, ovr, n_h2c, n_pop, clr_irq;
 	reg [31:0] n_imdata;
 	wire [5:0] n_idx = (idx == 6'd63) ? idx : idx + 6'd1;
 	always @(*) begin
@@ -133,10 +156,12 @@ module host #(
 		n_rpend = 1'b0; n_marked = r_marked; take_buf = 1'b0; ovr = 1'b0;
 		act_halt = 1'b0; act_run = 1'b0; act_restart = 1'b0; act_cfg_w = 1'b0; act_step = 1'b0;
 		n_imw = 1'b0; n_dmw = 1'b0; n_imdata = {im_acc[23:0], rx_byte};
+		n_h2c = 1'b0; n_pop = 1'b0; clr_irq = 1'b0;
 		tx_next = 8'h00;
 		if (idx == 6'd0) begin
 			n_cmd = rx_byte; n_creg = 8'd0; n_wsub = 2'd0; n_marked = 1'b0;
 			if (rx_byte == C_ID) tx_next = "F";
+			if (rx_byte == C_STATUS) tx_next = {6'd0, halted};
 		end else begin
 			case (cmd)
 				C_ID: begin
@@ -191,6 +216,31 @@ module host #(
 				C_RUN:     if (idx == 6'd1) act_run = 1'b1;
 				C_RESTART: if (idx == 6'd1) act_restart = 1'b1;
 				C_STEP:    if (idx == 6'd1) act_step = 1'b1;
+				C_PUSH: begin
+					if (idx == 6'd1) n_tcore = rx_byte[0];
+					else n_h2c = 1'b1;                      // a data byte for the FIFO
+				end
+				C_POP: begin
+					// creg = bytes still to send; the count is fixed when the max byte arrives
+					if (idx == 6'd1) n_tcore = rx_byte[0];
+					else if (idx == 6'd2) begin
+						n_creg  = (pop_lvl < rx_byte) ? {4'd0, pop_lvl} : rx_byte;
+						tx_next = n_creg;
+					end else if (creg != 8'd0) begin
+						tx_next = pop_head;
+						n_pop   = 1'b1;
+						n_creg  = creg - 8'd1;
+					end
+				end
+				C_STATUS: begin
+					n_creg = creg + 8'd1;
+					case (creg)
+						8'd0: begin tx_next = irq_f; clr_irq = 1'b1; end
+						8'd1: tx_next = c2h_level;
+						8'd2: tx_next = flags;
+						default: ;
+					endcase
+				end
 				C_RIMEM: begin
 					if (idx == 6'd1) n_tcore = rx_byte[0];
 					else if (idx == 6'd2) n_addr = {rx_byte[2:0], addr[7:0]};
@@ -242,8 +292,10 @@ module host #(
 			8'h04: cfg_q = {3'd0, ss_base[4:0]};
 			8'h05: cfg_q = {3'd0, ss_base[9:5]};
 			8'h06: cfg_q = flags;
+			8'h07: cfg_q = wprot;
 			8'h08: cfg_q = dbg_cfg;
-			default: cfg_q = 8'h00;   // 0x07, 0x09 (write-protect, IRQ) not yet, others unused
+			8'h09: cfg_q = irq_cfg;
+			default: cfg_q = 8'h00;
 		endcase
 	end
 
@@ -299,6 +351,14 @@ module host #(
 	assign restart = restart_q;
 	assign step    = step_q;
 	assign pins_cfg_we   = byte_in && act_cfg_w && creg < 8'd4;
+	// Host FIFOs: one byte per SPI byte, so these pulses are single cycles
+	wire   h2c_go   = byte_in && n_h2c;
+	assign h2c_wr   = {2{h2c_go && !h2c_full_t}} & (tcore ? 2'b10 : 2'b01);
+	assign h2c_wdata = rx_byte;
+	assign c2h_rd   = {2{byte_in && n_pop}} & (tcore ? 2'b10 : 2'b01);
+	// IRQ: threshold [7:4] (0 means 8) on the core-to-host FIFO levels
+	wire [3:0] irq_thr = irq_cfg[7:4] == 4'd0 ? 4'd8 : irq_cfg[7:4];
+	wire [1:0] lvl_hit = {c2h_level[7:4] >= irq_thr, c2h_level[3:0] >= irq_thr};
 	assign pins_cfg_reg  = creg[1:0];
 	assign pins_cfg_data = rx_byte;
 
@@ -308,7 +368,7 @@ module host #(
 			dm_waddr <= 11'd0; im_acc <= 32'd0;
 			cmd <= 8'd0; idx <= 6'd0; addr <= 11'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
 			r_pend <= 1'b0; r_buf_v <= 1'b0; r_marked <= 1'b0; r_buf <= 8'd0;
-			flags <= 8'd0; ev_coll_q <= 2'b00; ev_fault_q <= 2'b00; halted <= 2'b11; ss_base <= 10'd0; dbg_cfg <= 8'd0; restart_q <= 2'b00; step_q <= 2'b00; r_word <= 32'd0;
+			flags <= 8'd0; ev_coll_q <= 2'b00; ev_fault_q <= 2'b00; halted <= 2'b11; ss_base <= 10'd0; dbg_cfg <= 8'd0; wprot <= 8'hFF; ev_wp_q <= 2'b00; irq_cfg <= 8'd0; irq_f <= 2'b00; irq <= 1'b0; restart_q <= 2'b00; step_q <= 2'b00; r_word <= 32'd0;
 			im_wr <= 1'b0; im_core <= 1'b0; im_addr <= 9'd0; im_data <= 32'd0;
 			dm_wr <= 1'b0; dm_wdata <= 8'd0;
 		end else begin
@@ -331,6 +391,11 @@ module host #(
 			flags[1] <= flags[1] | ev_fault_q[0];
 			flags[3] <= flags[3] | ev_coll_q[1];
 			flags[4] <= flags[4] | ev_fault_q[1];
+			ev_wp_q <= ev_wp_fault;
+			irq_f <= ((byte_in && clr_irq) ? 2'b00 : irq_f) | irq_set;
+			irq   <= |(irq_f & irq_cfg[1:0]) || |(lvl_hit & irq_cfg[3:2]);
+			flags[2] <= flags[2] | ev_wp_q[0];
+			flags[5] <= flags[5] | ev_wp_q[1];
 
 			if (cs_n) begin
 				bitn <= 3'd0;
@@ -352,7 +417,7 @@ module host #(
 					r_marked <= n_marked;
 					if (n_rpend) r_pend <= 1'b1;
 					if (take_buf) r_buf_v <= 1'b0;
-					if (ovr) flags[7] <= 1'b1;
+					if (ovr || (n_h2c && h2c_full_t)) flags[7] <= 1'b1;
 					if (cmd == C_WIMEM && idx >= 6'd4) im_acc <= n_imdata;
 					if (n_imw) begin
 						if (im_wr) flags[7] <= 1'b1;            // previous word still pending: drop this one
@@ -368,7 +433,9 @@ module host #(
 						8'h04: ss_base[4:0] <= rx_byte[4:0];
 						8'h05: ss_base[9:5] <= rx_byte[4:0];
 						8'h06: flags <= flags & ~rx_byte;        // write 1 to clear
+						8'h07: wprot <= rx_byte;
 						8'h08: dbg_cfg <= rx_byte;
+						8'h09: irq_cfg <= rx_byte;
 						default: ;
 					endcase
 				end

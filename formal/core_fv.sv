@@ -35,7 +35,7 @@ module core_fv (
 	wire        f_exec, f_retire, f_take, f_advance;
 
 	core dut (
-		.clk(clk), .rst_n(rst_n), .halted(halted), .restart(restart),
+		.clk(clk), .rst_n(rst_n), .halted(halted), .restart(restart), .step(1'b0),   // STEP: covered by test_step, not here
 		.fetch_addr(fetch_addr), .instr(instr),
 		.cs_we(cs_we), .cs_core(), .cs_addr(cs_addr), .cs_data(),
 		.dm_rd(dm_rd), .dm_wr(dm_wr), .dm_addr(), .dm_word(), .dm_wdata(), .dm_rdata(dm_rdata),

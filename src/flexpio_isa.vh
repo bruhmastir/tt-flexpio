@@ -40,10 +40,10 @@ localparam [5:0] OP_STORE   = 6'b010101;  // B  STORE[.W] Rs, [base + Ra][+]: Rs
 localparam [5:0] OP_SEND    = 6'b010110;  // B  SEND n, Rs: n [21:19], Ra = Rs
 localparam [5:0] OP_RECV    = 6'b010111;  // B  RECV Rd, n: n [17:15]
 localparam [5:0] OP_MBOX    = 6'b011000;  // B  MBOX Rd, IN|OUT: [0]
-localparam [5:0] OP_PUSH    = 6'b011001;  // D  PUSH Rs: Ra = Rs (host FIFOs)
-localparam [5:0] OP_PULL    = 6'b011010;  // D  PULL Rd (host FIFOs)
-localparam [5:0] OP_FSTAT   = 6'b011011;  // D  FSTAT Rd, IN|OUT: [0] (host FIFOs)
-localparam [5:0] OP_IRQ     = 6'b011100;  // D  IRQ
+localparam [5:0] OP_PUSH    = 6'b011001;  // B  PUSH Rs: Ra = Rs (host FIFOs)
+localparam [5:0] OP_PULL    = 6'b011010;  // B  PULL Rd (host FIFOs)
+localparam [5:0] OP_FSTAT   = 6'b011011;  // B  FSTAT Rd, IN|OUT: [0] (host FIFOs)
+localparam [5:0] OP_IRQ     = 6'b011100;  // B  IRQ
 localparam [5:0] OP_CSTORE  = 6'b011101;  // B  CSTORE core, Raddr, Rhi, Rlo: Rhi [22:19], Raddr [18:15], Rlo [14:11], core [10:8]
 localparam [5:0] OP_CRC     = 6'b011110;  // D  CRC Rs, bits: Ra = Rs, bits [3:0] (helper 1)
 localparam [5:0] OP_CRCRD   = 6'b011111;  // D  CRCRD Rd, L|H: [0] (helper 1)
