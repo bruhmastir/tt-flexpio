@@ -246,6 +246,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-09, Claude (user: make the v3-2k/v3-timing merge the base and keep improving timing): on branch `v3-opread`, read Ra/Rb one cycle early into flops (`regfile.v`, index from the memory output when the instruction register loads, `core.v`), with this cycle's write passed through, so the ALU starts from a flop; all 35 cocotb tests pass.
   - 2026-12-09, Claude: registered the host's PEEK register index (`dbg_reg` in `host.v`), which was decoded from the arriving SPI byte and reached the cores' finish logic through the shared Rd read port (the worst path after the early Ra/Rb read, -0.03 ns); all 35 cocotb tests pass.
   - 2026-12-09, Claude: moved the early Ra/Rb read's bypass of the current write to after the flops (`regfile.v`: the flops read the array and the pending write; the pending write is applied after them), so the late write enable/data reach no read flop (run 6aa5c8e was -1.03 ns through that bypass); all 35 cocotb tests pass.
+  - 2026-12-09, Claude (on the building session's suggestion): registered the collision and pin-fault events before the sticky flags in `host.v` (worst path of run 151849b, +2.20 ns); all 35 cocotb tests pass.
 
 ## Program loader (protocol decided 2026-12-01)
 
