@@ -29,7 +29,7 @@ module dmem_fv (
 	wire [1:0]  collision;
 	wire        host_ack;
 	wire [7:0]  host_rdata;
-	dmem dut (.clk(clk), .rst_n(rst_n), .rd(rd), .wr(wr), .addr(addr), .word(word), .wdata(wdata),
+	dmem dut (.clk(clk), .rst_n(rst_n), .rd(rd), .wr_req(wr), .wprot(8'hFF), .wp_fault(), .addr(addr), .word(word), .wdata(wdata),
 		.rdata(rdata), .collision(collision), .host_rd(host_rd), .host_wr(host_wr),
 		.host_addr(host_addr), .host_wdata(host_wdata), .host_ack(host_ack), .host_rdata(host_rdata));
 

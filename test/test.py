@@ -119,6 +119,12 @@ class Host:
     async def step(self, mask=1):
         await self.xfer([0x33, mask])
 
+    async def push(self, core, data):
+        await self.xfer([0x40, core] + list(data))
+
+    async def status4(self):
+        return (await self.xfer([0x60], 4))[1]
+
     async def read_cfg(self, reg, n=1):
         return (await self.xfer([0x23, reg], n))[1]
 
@@ -499,6 +505,119 @@ e:      JMP e
     await ClockCycles(dut.clk, 300)
     p = await h.peek(0)
     assert (p["regs"][5], p["regs"][6]) == (3, 1), p["regs"]
+
+
+@cocotb.test()
+async def test_write_protect(dut):
+    h = await setup(dut)
+    assert await h.read_cfg(0x07) == [0xFF]
+    await h.write_dmem(0x000, [0] * 4)
+    await h.write_dmem(0x200, [0] * 4)
+    await h.write_dmem(0x400, [0] * 4)
+    await h.write_cfg(0x07, [0b1111_1011])          # core 0 may not write quarter 2 (0x400-0x5FF)
+    await h.load(0, """
+        LDI R1, 0x1234
+        LDI R3, 0x400
+        STORE.W R1, [0x000]
+        STORE.W R1, [0x200]
+        STORE.W R1, [R3]
+        LOAD.W R2, [R3]
+end:    JMP end
+    """)
+    await h.load(1, """
+        LDI R1, 0x5678
+        LDI R3, 0x402
+        STORE.W R1, [R3]
+end:    JMP end
+    """)
+    await h.run(3)
+    await ClockCycles(dut.clk, 100)
+    assert await h.read_dmem(0x000, 2) == [0x34, 0x12]
+    assert await h.read_dmem(0x200, 2) == [0x34, 0x12]
+    assert await h.read_dmem(0x400, 4) == [0, 0, 0x78, 0x56], "core 0 blocked, core 1 allowed"
+    assert (await h.peek(0))["regs"][2] == 0
+    assert await h.read_cfg(0x06) == [0b0000_0100], "core 0's write-protect fault only"
+    await h.write_cfg(0x06, [0xFF])
+    assert await h.read_cfg(0x06) == [0]
+    await h.write_dmem(0x404, [0xAB])               # the host is never write-protected
+    assert await h.read_dmem(0x404, 1) == [0xAB]
+
+
+async def pop_all(h, core, n=255):
+    """POP: the count byte, then that many bytes, in one transaction."""
+    _, b = await h.xfer([0x41, core, n], 1 + 8)
+    return b[1:1 + b[0]]
+
+
+@cocotb.test()
+async def test_host_fifos(dut):
+    h = await setup(dut)
+    # core 0 echoes host bytes + 1 back to the host; core 1 counts and reports with FSTAT
+    await h.load(0, """
+loop:   PULL R1
+        ADD R1, R1, 1
+        PUSH R1
+        JMP loop
+    """)
+    await h.load(1, """
+        LDI R1, 0x41
+        LDI R2, 10
+fill:   BRQ HROOM, 0, more
+        JMP full
+more:   PUSH R1
+        ADD R1, R1, 1
+        DJNZ R2, fill
+full:   FSTAT R3, OUT
+        FSTAT R4, IN
+        IRQ
+w:      BRQ HDATA, 0, got
+        JMP w
+got:    FSTAT R5, IN
+        PULL R6
+        PULL R7
+end:    JMP end
+    """)
+    assert await pop_all(h, 0) == [], "empty: count 0"
+    await h.run(3)
+    await h.push(0, [1, 2, 3, 0xFE])
+    await ClockCycles(dut.clk, 100)
+    assert await pop_all(h, 0, 2) == [2, 3], "max count 2"
+    assert await pop_all(h, 0) == [4, 0xFF]
+    # core 1 filled its FIFO to the top (8 of 10) and stalls on nothing (BRQ HROOM)
+    await ClockCycles(dut.clk, 100)
+    p = await h.peek(1)
+    assert (p["regs"][3], p["regs"][4]) == (0, 0), "FSTAT OUT: no room left; IN: nothing from host"
+    st = await h.status4()
+    assert st[0] == 0 and st[1] == 0b10 and st[2] == 0x80, st      # running, core 1 IRQ, levels {8, 0}
+    assert (await h.status4())[1] == 0, "STATUS cleared the IRQ flags"
+    assert await pop_all(h, 1) == list(range(0x41, 0x49))
+    await h.push(1, [7, 8, 9])
+    await ClockCycles(dut.clk, 60)
+    p = await h.peek(1)
+    # FSTAT IN ran as soon as the first byte arrived (an SPI byte takes ~100 clocks)
+    assert (p["regs"][5], p["regs"][6], p["regs"][7]) == (1, 7, 8), p["regs"]
+    # overflow: core 1 is no longer pulling; 1 byte left + 8 more = 9 > 8, the last is dropped
+    await h.push(1, list(range(8)))
+    assert await h.read_cfg(0x06) == [0x80], "HOST_OVERRUN"
+    await h.write_cfg(0x06, [0xFF])
+    # IRQ pin: uo[7] while CS_N = 1; enable core 0's level >= 2
+    await h.halt(1)
+    await h.write_cfg(0x09, [0x24])
+    assert (int(dut.uo_out.value) >> 7) & 1 == 0
+    await h.run(1)
+    await h.push(0, [10, 20])
+    await ClockCycles(dut.clk, 60)
+    assert (int(dut.uo_out.value) >> 7) & 1 == 1, "core 0's FIFO holds 2 bytes"
+    assert await pop_all(h, 0) == [11, 21]
+    await ClockCycles(dut.clk, 5)
+    assert (int(dut.uo_out.value) >> 7) & 1 == 0
+    # RESTART empties the core's FIFOs
+    await h.push(0, [1])
+    await h.halt(1)
+    await h.push(0, [5, 6])
+    await h.restart(1)
+    await h.halt(1)
+    assert await pop_all(h, 0) == []
 
 
 @cocotb.test()

@@ -5,7 +5,7 @@
  */
 // Pins:
 //   ui[7] CS_N, ui[6] SCK, ui[5] SDI: SPI host port (host.v)
-//   uo[7] SDO while CS_N = 0 (0 while CS_N = 1; the IRQ output is deferred)
+//   uo[7] SDO while CS_N = 0, the IRQ output (config 0x09) while CS_N = 1
 //   ui[4:0], uo[6:0], uio[7:0]: the cores' pins (pins.v): groups ui / uo / uio
 // Every input passes through a 2-flop synchroniser; uo and uio are registered at the pads.
 `default_nettype none
@@ -64,6 +64,11 @@ module tt_um_bruhmastir_flexpio #(
 	wire [6:0]  uo_level;
 	wire [23:0] pins_in = {ui_s2, 1'b0, uo_level, uio_s2};   // uo[7] (SDO) reads as 0
 
+	// Host FIFOs per core: host-to-core (h2c) and core-to-host (c2h), 8 bytes each (fifo8.v)
+	wire [1:0]  c2h_wr, h2c_rd, irq_set, h2c_empty, c2h_full, h2c_full, c2h_empty, h_h2c_wr, h_c2h_rd;
+	wire [15:0] c2h_data, h2c_head, c2h_head;
+	wire [7:0]  h2c_level, c2h_level, h_h2c_wdata;
+	wire        irq;
 	genvar c;
 	generate for (c = 0; c < NUM_CORES; c = c + 1) begin : g_core
 		core #(.CORE_ID(c)) u_core (
@@ -80,10 +85,19 @@ module tt_um_bruhmastir_flexpio #(
 			.mbox_send_req(mb_send[c]), .mbox_recv_req(mb_recv[c]), .mbox_core_sel(mb_sel[c*3 +: 3]),
 			.mbox_send_data(mb_send_data[c*16 +: 16]), .mbox_send_stall(mb_send_stall[c]),
 			.mbox_recv_stall(mb_recv_stall[c]), .mbox_recv_wr(mb_recv_wr[c]), .mbox_recv_data(mb_recv_data[c*16 +: 16]),
+			.h2c_head(h2c_head[c*8 +: 8]), .h2c_empty(h2c_empty[c]), .h2c_level(h2c_level[c*4 +: 4]),
+			.c2h_full(c2h_full[c]), .c2h_level(c2h_level[c*4 +: 4]), .c2h_wr(c2h_wr[c]),
+			.c2h_data(c2h_data[c*8 +: 8]), .h2c_rd(h2c_rd[c]), .irq_set(irq_set[c]),
 			.mbox_in_map(mb_in_map[c*8 +: 8]), .mbox_out_map(mb_out_map[c*8 +: 8]),
 			.dbg_reg(dbg_reg), .dbg_reg_data(dbg_data[c*16 +: 16]), .pc_e(pc_e[c*9 +: 9]),
 			.status0(status0[c*8 +: 8]), .stack_depth(stack_depth[c*3 +: 3])
 		);
+		fifo8 u_h2c (.clk(clk), .rst_n(rst_n), .clear(restart[c]), .wr(h_h2c_wr[c]), .wdata(h_h2c_wdata),
+			.rd(h2c_rd[c]), .head(h2c_head[c*8 +: 8]), .empty(h2c_empty[c]), .full(h2c_full[c]),
+			.level(h2c_level[c*4 +: 4]));
+		fifo8 u_c2h (.clk(clk), .rst_n(rst_n), .clear(restart[c]), .wr(c2h_wr[c]), .wdata(c2h_data[c*8 +: 8]),
+			.rd(h_c2h_rd[c]), .head(c2h_head[c*8 +: 8]), .empty(c2h_empty[c]), .full(c2h_full[c]),
+			.level(c2h_level[c*4 +: 4]));
 	end endgenerate
 
 	// ---- instruction memories (explicit instances: flat macro names u_imem0.u_sram, u_imem1.u_sram) ----
@@ -111,10 +125,11 @@ module tt_um_bruhmastir_flexpio #(
 	wire        h_dm_rd, h_dm_wr, h_dm_ack;
 	wire [10:0] h_dm_addr;
 	wire [7:0]  h_dm_wdata, h_dm_rdata;
-	wire [1:0]  dm_coll;
+	wire [1:0]  dm_coll, wp_fault;
+	wire [7:0]  wprot;
 	dmem #(.AW(DM_AW)) u_dmem (
-		.clk(clk), .rst_n(rst_n), .rd(dm_rd), .wr(dm_wr), .addr(dm_addr), .word(dm_word),
-		.wdata(dm_wdata), .rdata(dm_rdata), .collision(dm_coll),
+		.clk(clk), .rst_n(rst_n), .rd(dm_rd), .wr_req(dm_wr), .addr(dm_addr), .word(dm_word),
+		.wdata(dm_wdata), .rdata(dm_rdata), .collision(dm_coll), .wprot(wprot), .wp_fault(wp_fault),
 		.host_rd(h_dm_rd), .host_wr(h_dm_wr), .host_addr(h_dm_addr), .host_wdata(h_dm_wdata),
 		.host_ack(h_dm_ack), .host_rdata(h_dm_rdata)
 	);
@@ -159,7 +174,9 @@ module tt_um_bruhmastir_flexpio #(
 		.dm_rdata(h_dm_rdata),
 		.pins_cfg_we(p_cfg_we), .pins_cfg_reg(p_cfg_reg), .pins_cfg_data(p_cfg_data),
 		.uio_owner(uio_owner), .uio_free(uio_free), .uo_owner(uo_owner), .uo_free(uo_free),
-		.ss_base(ss_base), .dbg_cfg(dbg_cfg), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
+		.h2c_wr(h_h2c_wr), .h2c_wdata(h_h2c_wdata), .h2c_full(h2c_full), .c2h_rd(h_c2h_rd),
+		.c2h_head(c2h_head), .c2h_level(c2h_level), .irq_set(irq_set), .irq(irq),
+		.ss_base(ss_base), .dbg_cfg(dbg_cfg), .wprot(wprot), .ev_wp_fault(wp_fault), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
 	);
 
 	// ---- DBG live view (config 0x08): uo[6:0] shows one core's state instead of its pins ----
@@ -188,7 +205,7 @@ module tt_um_bruhmastir_flexpio #(
 		if (!rst_n) begin
 			uo_r <= 8'h00; uio_r <= 8'h00; uio_oe_r <= 8'h00;
 		end else begin
-			uo_r     <= {!ui_s2[7] && sdo, dbg_on ? dbg_view : uo_core};
+			uo_r     <= {ui_s2[7] ? irq : sdo, dbg_on ? dbg_view : uo_core};
 			uio_r    <= uio_core;
 			uio_oe_r <= uio_core_oe;
 		end
