@@ -121,8 +121,13 @@ module core #(
 	// PEEK holds dbg_reg for a whole SPI byte, and every loop has a branch, so dbg_q catches up.
 	wire        use_rc = run && valid_e && (o_store || o_cstore || o_out_s || o_wt);
 	reg  [15:0] dbg_q;
+	// Ra / Rb of the instruction in execute next cycle: ir changes only when it loads the memory output.
+	wire        n_bform = instr[31:26] == OP_BR || instr[31:26] == OP_BRI
+	                   || instr[31:26] == OP_BRBIT || instr[31:26] == OP_DJNZ;
+	wire [3:0]  ra_in   = n_bform ? instr[20:17] : instr[18:15];
+	wire [3:0]  rb_in   = n_bform ? instr[16:13] : instr[14:11];
 	regfile u_rf (
-		.clk(clk), .rst_n(rst_n), .ra_i(ra_i), .rb_i(rb_i), .rc_i(use_rc ? f_rd : dbg_reg),
+		.clk(clk), .rst_n(rst_n), .ra_n(advance ? ra_in : ra_i), .rb_n(advance ? rb_in : rb_i), .rc_i(use_rc ? f_rd : dbg_reg),
 		.ra(ra), .rb(rb), .rc(rc), .wr_en(wr_en), .wr_a(wr_a), .wr_d(wr_d)
 	);
 	always @(posedge clk or negedge rst_n)
