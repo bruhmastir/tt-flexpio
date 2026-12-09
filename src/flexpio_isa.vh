@@ -58,12 +58,14 @@ localparam [5:0] OP_ALUI    = 6'b100011;  // B  op Rd, Ra, #imm: imm [14:4] (11 
 localparam [5:0] OP_JMP     = 6'b110000;  // B  JMP t: [8:0]
 localparam [5:0] OP_CALL    = 6'b110001;  // B  CALL t: [8:0], return stack 4 deep
 localparam [5:0] OP_RET     = 6'b110010;  // B  RET
-localparam [5:0] OP_JMPR    = 6'b110011;  // D  JMPR Ra, base: Ra [20:17], base [8:0]
+localparam [5:0] OP_JMPR    = 6'b110011;  // B  JMPR Ra, base: Ra [20:17], base [8:0]
 localparam [5:0] OP_BR      = 6'b110100;  // B  BR cond, Ra, Rb, t: cond [22:21], Ra [20:17], Rb [16:13]
 localparam [5:0] OP_BRI     = 6'b110101;  // B  BR cond, Ra, #imm, t: imm [16:9] (0-255, zero-extended)
 localparam [5:0] OP_BRBIT   = 6'b110110;  // B  BRBIT Ra, n, 0|1, t: value [21], Ra [20:17], bit [16:13]
 localparam [5:0] OP_DJNZ    = 6'b110111;  // B  DJNZ Ra, t: Ra [20:17]
-localparam [5:0] OP_BRQ     = 6'b111000;  // D  BRQ cond, k, t: cond [22:21], k [19:17]
+localparam [5:0] OP_BRQ     = 6'b111000;  // B  BRQ cond, k, t: cond [22:21], k [19:17]
+// BRQ conditions (cond [22:21]): host data waiting, room to the host, a message from core k, room to core k
+localparam [1:0] BRQ_HIN = 2'd0, BRQ_HOUT = 2'd1, BRQ_MIN = 2'd2, BRQ_MOUT = 2'd3;
 
 // Free: 001011-001111, 010011, 100100-101111, 111001-111111 (25 opcodes; the D ones above are taken)
 
