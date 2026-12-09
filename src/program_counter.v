@@ -21,7 +21,8 @@ module program_counter (
 	input  wire        finish,      // the instruction in execute completes this cycle
 	input  wire        ld2,         // a LOAD's second cycle
 	input  wire        o_ctl, o_call, o_ret,
-	input  wire        take,        // JMP, CALL, or a branch whose condition holds
+	input  wire        take,        // JMP, CALL, JMPR, or a branch whose condition holds
+	input  wire [8:0]  jt,          // jump target: ir[8:0], or base + Ra for JMPR
 	output wire [8:0]  fetch_addr,
 	output reg  [31:0] ir,
 	output reg         valid_e,     // ir holds an instruction (not a bubble)
@@ -43,7 +44,7 @@ module program_counter (
 	assign advance  = run && !resume && (ld2 || !valid_e || (finish && !o_ctl));
 
 	wire [8:0] pc_inc      = pc_e + 9'd1;
-	wire [8:0] target      = o_ret ? ret0 : take ? ir[8:0] : pc_inc;
+	wire [8:0] target      = o_ret ? ret0 : take ? jt : pc_inc;
 	wire [8:0] resume_addr = valid_e ? pc_e : fa;
 
 	// finish (late: it comes from the stall logic) selects last; the other choices are made from

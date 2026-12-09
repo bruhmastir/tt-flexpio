@@ -37,7 +37,7 @@ module tt_um_bruhmastir_flexpio #(
 	end
 
 	// ---- wires between the blocks (per core c: [c*W +: W]) ----
-	wire [1:0]  halted, restart;
+	wire [1:0]  halted, restart, step;
 	wire [17:0] fetch_addr;
 	wire [63:0] instr;
 	wire [1:0]  cs_we;
@@ -67,7 +67,7 @@ module tt_um_bruhmastir_flexpio #(
 	genvar c;
 	generate for (c = 0; c < NUM_CORES; c = c + 1) begin : g_core
 		core #(.CORE_ID(c)) u_core (
-			.clk(clk), .rst_n(rst_n), .halted(halted[c]), .restart(restart[c]),
+			.clk(clk), .rst_n(rst_n), .halted(halted[c]), .restart(restart[c]), .step(step[c]),
 			.fetch_addr(fetch_addr[c*9 +: 9]), .instr(instr[c*32 +: 32]),
 			.cs_we(cs_we[c]), .cs_core(cs_core[c*3 +: 3]), .cs_addr(cs_addr[c*9 +: 9]), .cs_data(cs_data[c*32 +: 32]),
 			.dm_rd(dm_rd[c]), .dm_wr(dm_wr[c]), .dm_addr(dm_addr[c*11 +: 11]), .dm_word(dm_word[c]),
@@ -90,18 +90,21 @@ module tt_um_bruhmastir_flexpio #(
 	wire        h_im_wr, h_im_core;
 	wire [8:0]  h_im_addr;
 	wire [31:0] h_im_data;
-	wire [1:0]  im_ack, im_coll0, im_coll1;
+	wire [1:0]  im_ack, im_coll0, im_coll1, im_rd_ack;
+	wire        h_im_rd, h_im_rcore;
+	wire [8:0]  h_im_raddr;
+	wire [63:0] im_rdata;
 	imem #(.ID(3'd0)) u_imem0 (
 		.clk(clk), .rst_n(rst_n), .fetch_addr(fetch_addr[8:0]), .fetch_data(instr[31:0]),
 		.cs_we(cs_we), .cs_core(cs_core), .cs_addr(cs_addr), .cs_data(cs_data), .collision(im_coll0),
 		.host_wr(h_im_wr && !h_im_core), .host_addr(h_im_addr), .host_data(h_im_data), .host_ack(im_ack[0]),
-		.rd_data()
+		.host_rd(h_im_rd && !h_im_rcore), .host_raddr(h_im_raddr), .host_rd_ack(im_rd_ack[0]), .rd_data(im_rdata[31:0])
 	);
 	imem #(.ID(3'd1)) u_imem1 (
 		.clk(clk), .rst_n(rst_n), .fetch_addr(fetch_addr[17:9]), .fetch_data(instr[63:32]),
 		.cs_we(cs_we), .cs_core(cs_core), .cs_addr(cs_addr), .cs_data(cs_data), .collision(im_coll1),
 		.host_wr(h_im_wr && h_im_core), .host_addr(h_im_addr), .host_data(h_im_data), .host_ack(im_ack[1]),
-		.rd_data()
+		.host_rd(h_im_rd && h_im_rcore), .host_raddr(h_im_raddr), .host_rd_ack(im_rd_ack[1]), .rd_data(im_rdata[63:32])
 	);
 
 	// ---- shared data memory (flat macro name u_dmem.u_sram) ----
@@ -144,18 +147,40 @@ module tt_um_bruhmastir_flexpio #(
 
 	// ---- host port ----
 	wire sdo;
+	wire [7:0] dbg_cfg;
 	host #(.REV(8'd1)) u_host (
 		.clk(clk), .rst_n(rst_n), .cs_n(ui_s2[7]), .sck(ui_s2[6]), .sdi(ui_s2[5]), .sdo(sdo),
 		.halted(halted), .restart(restart), .dbg_reg(dbg_reg), .dbg_data(dbg_data), .pc_e(pc_e),
 		.status0(status0), .stack_depth(stack_depth), .mbox_in_map(mb_in_map), .mbox_out_map(mb_out_map),
 		.pins_now(pins_in),
 		.im_wr(h_im_wr), .im_core(h_im_core), .im_addr(h_im_addr), .im_data(h_im_data), .im_ack(im_ack),
+		.im_rd(h_im_rd), .im_rcore(h_im_rcore), .im_raddr(h_im_raddr), .im_rd_ack(im_rd_ack), .im_rdata(im_rdata), .step(step),
 		.dm_rd(h_dm_rd), .dm_wr(h_dm_wr), .dm_addr(h_dm_addr), .dm_wdata(h_dm_wdata), .dm_ack(h_dm_ack),
 		.dm_rdata(h_dm_rdata),
 		.pins_cfg_we(p_cfg_we), .pins_cfg_reg(p_cfg_reg), .pins_cfg_data(p_cfg_data),
 		.uio_owner(uio_owner), .uio_free(uio_free), .uo_owner(uo_owner), .uo_free(uo_free),
-		.ss_base(ss_base), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
+		.ss_base(ss_base), .dbg_cfg(dbg_cfg), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
 	);
+
+	// ---- DBG live view (config 0x08): uo[6:0] shows one core's state instead of its pins ----
+	// [7] core, [1:0] view: 0 off, 1 PC[6:0], 2 {PC[8:7], stack depth (3), halted, stalled},
+	// 3 status0[6:0] (stalled, LOAD 2nd cycle, DELAY, WAIT, serial busy, send stall, recv stall).
+	// The view is registered before the pad flops, so it adds no path through the cores' late
+	// stall logic (it shows the state one clock late).
+	reg [6:0] dbg_view;
+	wire       dv_c = dbg_cfg[7];
+	wire [8:0] dv_pc = dv_c ? pc_e[17:9] : pc_e[8:0];
+	wire [7:0] dv_st = dv_c ? status0[15:8] : status0[7:0];
+	wire [2:0] dv_sd = dv_c ? stack_depth[5:3] : stack_depth[2:0];
+	always @(posedge clk or negedge rst_n) begin
+		if (!rst_n) dbg_view <= 7'd0;
+		else case (dbg_cfg[1:0])
+			2'd1:    dbg_view <= dv_pc[6:0];
+			2'd2:    dbg_view <= {dv_pc[8:7], dv_sd, dv_st[7], dv_st[6]};
+			default: dbg_view <= dv_st[6:0];
+		endcase
+	end
+	wire dbg_on = dbg_cfg[1:0] != 2'd0;
 
 	// ---- pads (registered) ----
 	reg [7:0] uo_r, uio_r, uio_oe_r;
@@ -163,7 +188,7 @@ module tt_um_bruhmastir_flexpio #(
 		if (!rst_n) begin
 			uo_r <= 8'h00; uio_r <= 8'h00; uio_oe_r <= 8'h00;
 		end else begin
-			uo_r     <= {!ui_s2[7] && sdo, uo_core};
+			uo_r     <= {!ui_s2[7] && sdo, dbg_on ? dbg_view : uo_core};
 			uio_r    <= uio_core;
 			uio_oe_r <= uio_core_oe;
 		end

@@ -5,7 +5,8 @@
 //           cycle: core 0's lands, core 1's is dropped and both collision flags are set.
 //   A port A fetch of the word port B writes in the same cycle gets the new word (forwarded), as in
 //   v2: the macro does not handle that cross-port case.
-// Deferred hook (READ_IMEM): port B read data, rd_data, is wired out for the host's read mux.
+// READ_IMEM: the host reads through port B when no core or host write uses it (host_rd_ack); the
+// word is on rd_data the cycle after the ack.
 `default_nettype none
 
 module imem #(
@@ -24,14 +25,18 @@ module imem #(
 	input  wire [8:0]  host_addr,
 	input  wire [31:0] host_data,
 	output wire        host_ack,
+	input  wire        host_rd,
+	input  wire [8:0]  host_raddr,
+	output wire        host_rd_ack,
 	output wire [31:0] rd_data
 );
 	wire c0 = cs_we[0] && cs_core[2:0] == ID;
 	wire c1 = cs_we[1] && cs_core[5:3] == ID;
 	assign collision = {c0 && c1, c0 && c1};
 	assign host_ack  = host_wr && !c0 && !c1;
+	assign host_rd_ack = host_rd && !c0 && !c1 && !host_wr;
 	wire        b_we   = c0 || c1 || host_wr;
-	wire [8:0]  b_addr = c0 ? cs_addr[8:0]  : c1 ? cs_addr[17:9]  : host_addr;
+	wire [8:0]  b_addr = c0 ? cs_addr[8:0]  : c1 ? cs_addr[17:9]  : host_wr ? host_addr : host_raddr;
 	wire [31:0] b_din  = c0 ? cs_data[31:0] : c1 ? cs_data[63:32] : host_data;
 
 	reg        fwd_q;
@@ -53,7 +58,7 @@ module imem #(
 		.A_DIN({32{lo}}), .A_DLY(hi), .A_DOUT(dout_a), .A_BM({32{lo}}),
 		.A_BIST_CLK(lo), .A_BIST_EN(lo), .A_BIST_MEN(lo), .A_BIST_WEN(lo),
 		.A_BIST_REN(lo), .A_BIST_ADDR({9{lo}}), .A_BIST_DIN({32{lo}}), .A_BIST_BM({32{lo}}),
-		.B_CLK(clk), .B_MEN(hi), .B_WEN(b_we), .B_REN(lo), .B_ADDR(b_addr),
+		.B_CLK(clk), .B_MEN(hi), .B_WEN(b_we), .B_REN(host_rd_ack), .B_ADDR(b_addr),
 		.B_DIN(b_din), .B_DLY(hi), .B_DOUT(rd_data), .B_BM({32{hi}}),
 		.B_BIST_CLK(lo), .B_BIST_EN(lo), .B_BIST_MEN(lo), .B_BIST_WEN(lo),
 		.B_BIST_REN(lo), .B_BIST_ADDR({9{lo}}), .B_BIST_DIN({32{lo}}), .B_BIST_BM({32{lo}})

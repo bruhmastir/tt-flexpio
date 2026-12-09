@@ -32,7 +32,7 @@ MBOX_DEPTH = 2
 OPN = {v: k for k, v in OP.items()}
 BASE = {"NOP", "IN_P", "IN_PI", "OUT_P", "OUT_I", "PINOWN", "IN_S", "OUT_S", "RATE", "RATEI",
         "WAIT", "WAITI", "DELAY", "LOAD", "STORE", "SEND", "RECV", "MBOX", "CSTORE", "LDI", "MOV",
-        "ALU", "ALUI", "JMP", "CALL", "RET", "BR", "BRI", "BRBIT", "DJNZ"}
+        "ALU", "ALUI", "JMP", "CALL", "RET", "BR", "BRI", "BRBIT", "DJNZ", "JMPR", "BRQ"}
 CONTROL = {"JMP", "CALL", "RET", "BR", "BRI", "BRBIT", "DJNZ", "JMPR", "BRQ"}
 M16 = 0xFFFF
 
@@ -336,6 +336,20 @@ class Chip:
             if name == "CALL":
                 ret = (c.pc + 1) & 511
                 later(lambda: (c.stack.insert(0, ret), c.stack.__delitem__(slice(4, None))))
+        elif name == "JMPR":
+            pc_next = (bits(w, 8, 0) + c.rd(bits(w, 20, 17))) & 511
+        elif name == "BRQ":
+            k = bits(w, 19, 17)
+            ok = k < len(self.cores) and k != c.n
+            cond = bits(w, 22, 21)
+            if cond == 2:
+                take = ok and bool(self.queues[(k, c.n)])
+            elif cond == 3:
+                take = not (ok and len(self.queues[(c.n, k)]) >= MBOX_DEPTH)
+            else:
+                take = False                                     # host FIFOs: not modelled yet
+            if take:
+                pc_next = bits(w, 8, 0)
         elif name == "RET":
             pc_next = c.stack[0] if c.stack else 0
             later(lambda: c.stack.pop(0) if c.stack else None)

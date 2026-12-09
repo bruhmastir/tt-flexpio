@@ -4,7 +4,7 @@
 //   fetch:   fetch_addr goes straight into the instruction memory (the macro registers it), so the
 //            memory output shows mem[fa] in the next cycle. Port A reads every cycle.
 //   execute: the instruction register (ir) holds the instruction at pc_e. Everything executes here.
-// Costs: control instructions (JMP, CALL, RET, BR, BRBIT, DJNZ) 2 cycles, taken or not; LOAD 2;
+// Costs: control instructions (JMP, CALL, RET, JMPR, BR, BRBIT, DJNZ, BRQ) 2 cycles, taken or not; LOAD 2;
 // DELAY N cycles; IN_S/OUT_S bits * N + 2; WAIT/SEND/RECV until they can finish; the rest 1.
 //
 // Halt: the core finishes nothing while halted (a LOAD's second cycle still writes its register).
@@ -26,6 +26,7 @@ module core #(
 	input  wire        rst_n,
 	input  wire        halted,        // level: the host halted this core (1 after reset)
 	input  wire        restart,       // pulse: restart at address 0 (the host also clears halted)
+	input  wire        step,          // pulse (host STEP, only while halted): run one instruction
 
 	// Instruction memory, port A
 	output wire [8:0]  fetch_addr,
@@ -96,7 +97,7 @@ module core #(
 	wire        valid_e, run, resume, redirect, advance;
 	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
 	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
-	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq;
 	wire o_ctl, o_bform, o_wt;
 	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
@@ -107,7 +108,7 @@ module core #(
 		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
 		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
 		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
-		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq),
 		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
 	);
 
@@ -124,7 +125,8 @@ module core #(
 	// Ra / Rb of the instruction in execute next cycle: ir changes only when it loads the memory output.
 	wire        n_bform = instr[31:26] == OP_BR || instr[31:26] == OP_BRI
 	                   || instr[31:26] == OP_BRBIT || instr[31:26] == OP_DJNZ;
-	wire [3:0]  ra_in   = n_bform ? instr[20:17] : instr[18:15];
+	wire        n_ra_b  = n_bform || instr[31:26] == OP_JMPR;    // Ra at [20:17] (decoder.v's ra_i)
+	wire [3:0]  ra_in   = n_ra_b ? instr[20:17] : instr[18:15];
 	wire [3:0]  rb_in   = n_bform ? instr[16:13] : instr[14:11];
 	regfile u_rf (
 		.clk(clk), .rst_n(rst_n), .ra_n(advance ? ra_in : ra_i), .rb_n(advance ? rb_in : rb_i), .rc_i(use_rc ? f_rd : dbg_reg),
@@ -141,7 +143,18 @@ module core #(
 	alu u_alu (.op(ir[3:0]), .a(ra), .b(o_alui ? {{5{ir[14]}}, ir[14:4]} : rb), .y(alu_y), .wr(alu_wr));
 	branch_unit u_br (.ir(ir), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .ra(ra), .rb(rb),
 		.cond(cond), .dec(dec));
-	wire take = o_jmp || o_call || (o_bform && cond);
+	// BRQ: the queue states are all registered (mailbox counts; the host FIFOs once they exist)
+	wire [2:0] q_k = ir[19:17];
+	reg        qcond;
+	always @(*) case (ir[22:21])
+		2'd0:    qcond = 1'b0;                        // host data waiting (host FIFOs: not built yet)
+		2'd1:    qcond = 1'b0;                        // room to the host (host FIFOs: not built yet)
+		2'd2:    qcond = mbox_in_map[q_k];            // a message from core k is waiting
+		default: qcond = !mbox_out_map[q_k];          // the queue to core k has room
+	endcase
+	wire take = o_jmp || o_call || o_jmpr || (o_bform && cond) || (o_brq && qcond);
+	// JMPR: base + Ra (low 9 bits, wraps)
+	wire [8:0] jt = o_jmpr ? ir[8:0] + ra[8:0] : ir[8:0];
 
 	// ------------------------------------------------------------------ pins as programs read them
 	wire [1:0]  grp = ir[1:0];
@@ -171,10 +184,22 @@ module core #(
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
 
+	// ------------------------------------------------------------------ STEP
+	// step_q releases the halt until one instruction completes (with its stalls; a LOAD counts at
+	// its first cycle, its second runs anyway). Both inputs of halted_eff are flops, and finish only
+	// feeds step_q's D, so STEP adds nothing to the long paths.
+	reg  step_q;
+	wire halted_eff = halted && !step_q;
+	always @(posedge clk or negedge rst_n)
+		if (!rst_n)                          step_q <= 1'b0;
+		else if (restart)                    step_q <= 1'b0;
+		else if (step)                       step_q <= 1'b1;
+		else if (finish || (exec && o_load)) step_q <= 1'b0;
+
 	// ------------------------------------------------------------------ program counter
 	program_counter u_pc (
-		.clk(clk), .rst_n(rst_n), .halted(halted), .restart(restart), .instr(instr),
-		.finish(finish), .ld2(ld2), .o_ctl(o_ctl), .o_call(o_call), .o_ret(o_ret), .take(take),
+		.clk(clk), .rst_n(rst_n), .halted(halted_eff), .restart(restart), .instr(instr),
+		.finish(finish), .ld2(ld2), .o_ctl(o_ctl), .o_call(o_call), .o_ret(o_ret), .take(take), .jt(jt),
 		.fetch_addr(fetch_addr), .ir(ir), .valid_e(valid_e), .pc_e(pc_e), .run(run), .resume(resume),
 		.redirect(redirect), .advance(advance), .depth(stack_depth)
 	);

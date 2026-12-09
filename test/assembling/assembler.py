@@ -49,10 +49,13 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     BR     EQ|NE|LT|GE, Ra, Rb | imm, t (unsigned; imm 0..255)
     BRBIT  Ra, n, 0|1, t
     DJNZ   Ra, t                         Ra -= 1, jump if not 0
+    JMPR   Ra, base                      jump to base + Ra (jump tables)
+    BRQ    HDATA|HROOM|MSG|ROOM, k, t    jump if host data waiting / room to the host / a message
+                                         from core k waiting / room in the queue to core k
     NOP
 
 Numbers: 12, 0x0C, 0b1100, or a .equ name. Deferred instructions (PUSH, PULL, FSTAT, IRQ, CRC,
-CRCRD, SERMODE, JMPR, BRQ) are rejected until they exist. v2 instructions whose meaning changed
+CRCRD, SERMODE) are rejected until they exist. v2 instructions whose meaning changed
 (PAGE, JMPA, JMPB, the 3-register STORE, the L/H LOAD, the 2-register RATE, the v2 PINOWN) are
 rejected with a hint.
 """
@@ -85,7 +88,8 @@ CONDS = {k[5:]: v for k, v in ISA.items() if k.startswith("COND_")}
 MODES = {k[5:]: v for k, v in ISA.items() if k.startswith("MODE_")}
 GROUPS = {"UIO": ISA["G_UIO"], "UO": ISA["G_UO"], "UI": ISA["G_UI"], "G0": 0, "G1": 1, "G2": 2}
 
-DEFERRED = {"PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD", "SERMODE", "JMPR", "BRQ"}
+DEFERRED = {"PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD", "SERMODE"}
+QCONDS = {"HDATA": 0, "HROOM": 1, "MSG": 2, "ROOM": 3}
 V2_ONLY = {
     "PAGE": "v3 has no pages: every jump reaches all 512 words",
     "JMPA": "use BR / BRBIT with the target as a label (one instruction, no register)",
@@ -96,7 +100,7 @@ SHIFTS = ("SHL", "SHR", "ROL", "ROR")
 UNARY = ("NOT", "SWAP", "BREV", "BREVB", "PAR")
 MNEMONICS = {"NOP", "IN_P", "OUT_P", "OUT_I", "PINOWN", "IN_S", "OUT_S", "RATE", "WAIT", "DELAY",
              "LOAD", "LOAD.W", "STORE", "STORE.W", "SEND", "RECV", "MBOX", "CSTORE", "LDI", "MOV",
-             "JMP", "CALL", "RET", "BR", "BRBIT", "DJNZ"} | set(BINARY) | set(SHIFTS) | set(UNARY)
+             "JMP", "CALL", "RET", "BR", "BRBIT", "DJNZ", "JMPR", "BRQ"} | set(BINARY) | set(SHIFTS) | set(UNARY)
 
 
 class AsmError(Exception):
@@ -465,6 +469,18 @@ def _encode(no, op, args, symbols):
         need(4)
         return word("BRBIT", (num(args[2], 0, 1, "value") << 21) | (reg(args[0]) << 17)
                     | (num(args[1], 0, 15, "bit") << 13) | num(args[3], 0, MEM_WORDS - 1, "target"))
+
+    if op == "JMPR":
+        need(2)
+        return word("JMPR", (reg(args[0]) << 17) | num(args[1], 0, MEM_WORDS - 1, "base"))
+
+    if op == "BRQ":
+        need(3)
+        q = args[0].upper()
+        if q not in QCONDS:
+            err(f"unknown queue condition '{args[0]}' (use HDATA, HROOM, MSG, ROOM)")
+        return word("BRQ", (QCONDS[q] << 21) | (num(args[1], 0, 7, "core") << 17)
+                    | num(args[2], 0, MEM_WORDS - 1, "target"))
 
     if op == "DJNZ":
         need(2)

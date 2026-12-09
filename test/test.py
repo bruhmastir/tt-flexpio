@@ -112,6 +112,13 @@ class Host:
     async def write_cfg(self, reg, data):
         await self.xfer([0x22, reg] + list(data))
 
+    async def read_imem(self, core, addr, n):
+        b = (await self.xfer([0x03, core, addr >> 8, addr & 0xFF], 4 * n, until_marker=True))[1]
+        return [(b[4 * i] << 24) | (b[4 * i + 1] << 16) | (b[4 * i + 2] << 8) | b[4 * i + 3] for i in range(n)]
+
+    async def step(self, mask=1):
+        await self.xfer([0x33, mask])
+
     async def read_cfg(self, reg, n=1):
         return (await self.xfer([0x23, reg], n))[1]
 
@@ -346,6 +353,155 @@ loop:   ADD R1, R1, 1
 
 
 @cocotb.test()
+async def test_read_imem(dut):
+    h = await setup(dut)
+    w0 = [0x12345678, 0x9ABCDEF0, 0x0F1E2D3C, 0xFFFFFFFF, 0x00000000]
+    w1 = [0xA5A55A5A, 0x01020304, 0xDEADBEEF]
+    await h.write_imem(0, 0x1FD, w0[:3])          # across the end of memory: wraps to 0
+    await h.write_imem(0, 0x000, w0[3:])
+    await h.write_imem(1, 0x040, w1)
+    assert await h.read_imem(0, 0x1FD, 3) == w0[:3]
+    assert await h.read_imem(0, 0x000, 2) == w0[3:]
+    assert await h.read_imem(1, 0x040, 3) == w1
+    assert await h.read_imem(1, 0x041, 1) == w1[1:2]
+    # while core 0 runs (port A fetch every cycle), its port B reads still work
+    words = await h.load(0, """
+loop:   ADD R1, R1, 1
+        JMP loop
+    """)
+    await h.run(1)
+    assert await h.read_imem(0, 0, len(words)) == words
+    await h.halt(1)
+
+
+@cocotb.test()
+async def test_step(dut):
+    h = await setup(dut)
+    await h.load(0, """
+        ADD R1, R1, 1
+        ADD R1, R1, 2
+        DELAY 20
+        ADD R1, R1, 4
+        ADD R2, R2, 1
+        JMP 0
+    """)
+    p = await h.peek(0)
+    assert p["pc"] == 0 and p["regs"][1] == 0
+    expect = [(1, 1), (2, 3), (3, 3), (4, 7), (5, 7)]
+    for pc, r1 in expect:
+        await h.step(1)
+        await ClockCycles(dut.clk, 60)             # longer than the DELAY: exactly one instruction
+        p = await h.peek(0)
+        assert (p["pc"], p["regs"][1]) == (pc, r1), (pc, r1, p["pc"], p["regs"][1])
+    assert p["regs"][2] == 1
+    await h.load(1, """
+        ADD R3, R3, 1
+        JMP 0
+    """)
+    await h.step(2)                                # STEP core 1 alone: core 0 stays put
+    await ClockCycles(dut.clk, 20)
+    assert (await h.peek(0))["pc"] == 5
+    p1 = await h.peek(1)
+    assert (p1["pc"], p1["regs"][3]) == (1, 1)
+    assert (await h.status()) & 3 == 3, "both cores still halted"
+    await h.run(1)                                 # and RUN continues normally after stepping
+    await ClockCycles(dut.clk, 100)
+    await h.halt(1)
+    assert (await h.peek(0))["regs"][2] > 1
+
+
+@cocotb.test()
+async def test_dbg_view(dut):
+    h = await setup(dut)
+    await h.load(0, """
+        ADD R1, R1, 1
+        ADD R1, R1, 1
+        ADD R1, R1, 1
+        CALL sub
+        JMP 3
+sub:    DELAY 200
+        RET
+    """)
+    assert await h.read_cfg(0x08) == [0x00]
+    await h.write_cfg(0x08, [0x01])                 # core 0, PC view
+    assert await h.read_cfg(0x08) == [0x01]
+    for _ in range(3):
+        await h.step(1)
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uo_out.value) & 0x7F == 3
+    await h.write_cfg(0x08, [0x02])                 # PC high, stack depth, halted, stalled
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uo_out.value) & 0x7F == 0b00_000_1_0
+    await h.run(1)
+    await ClockCycles(dut.clk, 60)                  # inside the DELAY in sub: depth 1, stalled
+    assert int(dut.uo_out.value) & 0x7F == 0b00_001_0_1
+    await h.write_cfg(0x08, [0x03])                 # status view: stalled + DELAY
+    await ClockCycles(dut.clk, 10)
+    v = int(dut.uo_out.value) & 0x7F
+    assert v & 0x40 and v & 0x10, f"{v:#09b}"
+    await h.write_cfg(0x08, [0x81])                 # core 1 (halted at 0): PC 0
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uo_out.value) & 0x7F == 0
+    await h.write_cfg(0x08, [0x00])                 # off: back to the pins (all low, nothing owned)
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uo_out.value) & 0x7F == 0
+
+
+@cocotb.test()
+async def test_jmpr_brq(dut):
+    h = await setup(dut)
+    # core 0: a jump table on R1 (0..3), then BRQ ROOM / MSG against core 1's mailbox
+    await h.load(0, """
+        LDI R1, 2
+        JMPR R1, tab
+tab:    JMP c0
+        JMP c1
+        JMP c2
+        JMP c3
+c0:     LDI R2, 10
+        JMP q
+c1:     LDI R2, 11
+        JMP q
+c2:     LDI R2, 12
+        JMP q
+c3:     LDI R2, 13
+q:      LDI R4, 0
+fill:   BRQ ROOM, 1, more
+        JMP full
+more:   SEND 1, R2
+        ADD R4, R4, 1
+        JMP fill
+full:   BRQ MSG, 1, got
+        JMP full
+got:    RECV R5, 1
+        BRQ HDATA, 0, bad
+        BRQ HROOM, 0, bad
+        LDI R6, 1
+end:    JMP end
+bad:    LDI R6, 99
+        JMP bad
+    """)
+    await h.load(1, """
+w:      BRQ MSG, 0, r
+        JMP w
+r:      LDI R7, 3
+        DELAY 50
+        SEND 0, R7
+e:      JMP e
+    """)
+    await h.run(1)
+    await ClockCycles(dut.clk, 200)
+    p = await h.peek(0)
+    assert p["regs"][2] == 12, "JMPR R1=2 picks the third entry"
+    assert p["regs"][4] == 2, "BRQ ROOM let exactly 2 SENDs through (2-deep queue, core 1 halted)"
+    assert p["regs"][5] == 0 and p["regs"][6] == 0, "no message yet: still in the MSG loop"
+    await h.run(2)
+    await ClockCycles(dut.clk, 300)
+    p = await h.peek(0)
+    assert (p["regs"][5], p["regs"][6]) == (3, 1), p["regs"]
+
+
+@cocotb.test()
 async def test_mailbox_16bit(dut):
     h = await setup(dut)
     await h.load(0, """
@@ -433,7 +589,7 @@ def random_program(rng, core, n=60):
     base = 0x100 + core * 0x100
     labels = 0
     for i in range(n):
-        k = rng.randrange(10)
+        k = rng.randrange(11)
         rd, ra, rb = rng.randrange(1, 16), rng.randrange(16), rng.randrange(16)
         if k < 3:
             op = rng.choice(["ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "ROL", "ROR"])
@@ -464,6 +620,13 @@ def random_program(rng, core, n=60):
             lines.append(f"BRBIT R{ra}, {rng.randrange(16)}, {rng.randrange(2)}, f{labels}")
             lines.append(f"XOR R{rd}, R{rd}, R{ra}")
             lines.append(f"f{labels}:")
+        elif k == 9:
+            labels += 1                                  # JMPR into a run of ADDs: skips Rt of them
+            rt = rng.choice([r for r in range(1, 16) if r != rd])
+            lines.append(f"AND R{rt}, R{ra}, 3")
+            lines.append(f"JMPR R{rt}, t{labels}")
+            lines.append(f"t{labels}:")
+            lines += [f"ADD R{rd}, R{rd}, {1 << j}" for j in range(4)]
         else:
             lines.append(f"LDI R{rd}, {rng.randrange(65536)}")
     lines.append("end: JMP end")
