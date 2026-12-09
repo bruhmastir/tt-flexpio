@@ -94,6 +94,7 @@ module host #(
 	reg       dm_rd_q;          // a READ_DMEM read was acked last cycle: its byte is on dm_rdata
 	reg [10:0] dm_waddr;
 	reg [31:0] im_acc;          // WRITE_IMEM: the word being received
+	reg [1:0]  ev_coll_q, ev_fault_q;
 	reg [7:0]  flags;        // sticky: per core 3i collision, 3i+1 pin fault, 3i+2 write-protect; 7 overrun
 
 	wire [7:0] status_byte = {|flags, 3'd0, 2'b00, halted};
@@ -260,7 +261,7 @@ module host #(
 			dm_waddr <= 11'd0; im_acc <= 32'd0;
 			cmd <= 8'd0; idx <= 6'd0; addr <= 11'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
 			r_pend <= 1'b0; r_buf_v <= 1'b0; r_marked <= 1'b0; r_buf <= 8'd0;
-			flags <= 8'd0; halted <= 2'b11; ss_base <= 10'd0; restart_q <= 2'b00;
+			flags <= 8'd0; ev_coll_q <= 2'b00; ev_fault_q <= 2'b00; halted <= 2'b11; ss_base <= 10'd0; restart_q <= 2'b00;
 			im_wr <= 1'b0; im_core <= 1'b0; im_addr <= 9'd0; im_data <= 32'd0;
 			dm_wr <= 1'b0; dm_wdata <= 8'd0;
 		end else begin
@@ -275,10 +276,13 @@ module host #(
 			if (dm_rd && dm_ack) r_pend <= 1'b0;
 
 			// sticky flags
-			flags[0] <= flags[0] | ev_collision[0];
-			flags[1] <= flags[1] | ev_pin_fault[0];
-			flags[3] <= flags[3] | ev_collision[1];
-			flags[4] <= flags[4] | ev_pin_fault[1];
+			// (events registered first, timing 2026-12-09: the collision compare sits behind the cores'
+			// address decode; a sticky flag one clock later changes nothing the host can see)
+			ev_coll_q <= ev_collision; ev_fault_q <= ev_pin_fault;
+			flags[0] <= flags[0] | ev_coll_q[0];
+			flags[1] <= flags[1] | ev_fault_q[0];
+			flags[3] <= flags[3] | ev_coll_q[1];
+			flags[4] <= flags[4] | ev_fault_q[1];
 
 			if (cs_n) begin
 				bitn <= 3'd0;
