@@ -41,8 +41,10 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     SEND n, Rs      RECV Rd, n      MBOX Rd, IN | OUT
     PUSH Rs         PULL Rd         FSTAT Rd, IN | OUT      IRQ     (host FIFOs: PUSH / PULL stall
                     while full / empty; FSTAT IN = bytes from the host, OUT = free slots to it)
-    CRC Rs, n       CRCRD Rd, L|H[, CLR]    (CRC unit: shift n = 1-16 bits of Rs in, 1 per clock in
-                    the background; read 16 bits of the result, CLR restarts it; config 0x10-0x14)
+    CRC Rs, n[, LSB]  CRCRD Rd, L|H[, CLR]  (CRC unit: shift n = 1-16 bits of Rs in, 1 per clock in
+                    the background, MSB-first or LSB-first (reflected); read 16 bits of the 32-bit
+                    register, CLR restarts it; polynomial / start value at config 0x10-0x17, aligned
+                    by the host: see crc_unit.v)
     SERMODE PLAIN|NRZI|STUFF|MANCH[, DIFF][, CRC][, SE0][, CHAIN][, RESYNC]   serial line coding (serial_unit.v)
   Data and ALU:
     LDI    Rd, imm16 | label
@@ -445,8 +447,14 @@ def _encode(no, op, args, symbols):
         return word("FSTAT", (reg(args[0]) << RD) | (d == "OUT"))
 
     if op == "CRC":
-        need(2)
-        return word("CRC", (reg(args[0]) << RA) | (num(args[1], 1, 16, "bit count") & 15))
+        if len(args) not in (2, 3):
+            err("needs Rs, bits[, LSB|MSB]")
+        lsb = 0
+        if len(args) == 3:
+            if args[2].upper() not in ("LSB", "MSB"):
+                err(f"unknown bit order '{args[2]}' (use LSB, MSB)")
+            lsb = args[2].upper() == "LSB"
+        return word("CRC", (reg(args[0]) << RA) | (lsb << 4) | (num(args[1], 1, 16, "bit count") & 15))
 
     if op == "CRCRD":
         if len(args) not in (2, 3):

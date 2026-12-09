@@ -59,7 +59,8 @@ module serial_unit (
 	output reg  [15:0] alt_sel,
 	output reg  [15:0] alt_out,
 	output wire        crc_feed,     // a data bit for the CRC unit (mode[3])
-	output wire        crc_bit
+	output wire        crc_bit,
+	output wire        crc_lsb       // the transfer is LSB-first (the CRC shifts right)
 );
 	// The transfer in progress keeps its own copy of the instruction fields (c_*), so a chained
 	// OUT_S can finish and the next instruction run while it is still shifting.
@@ -133,6 +134,7 @@ module serial_unit (
 
 	assign crc_feed = mode[3] && ((c_out && at_end && !stuff_due) || (c_in && at_mid && !rx_stuff && !se0_now));
 	assign crc_bit  = c_out ? raw : dec;
+	assign crc_lsb  = !msb_first;
 
 	// the last data bit (and any stuff bit after it) has gone out
 	wire last_bit = se0_tx ? bits_left == 5'd1

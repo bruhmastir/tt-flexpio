@@ -621,41 +621,60 @@ end:    JMP end
     assert await pop_all(h, 0) == []
 
 
+def crc_config(poly, width, refl, init_ones):
+    """The CRC unit's config (crc_unit.v): the host aligns polynomial and start value."""
+    mask = (1 << width) - 1
+    if refl:
+        p = int(f"{poly:0{width}b}"[::-1], 2)
+        init = mask if init_ones else 0
+    else:
+        p = poly << (32 - width)
+        init = (mask << (32 - width)) if init_ones else 0
+    return list(p.to_bytes(4, "little")) + list(init.to_bytes(4, "little"))
+
+
 @cocotb.test()
 async def test_crc_unit(dut):
     """Standard check values of "123456789" for the CRCs the helper is meant for."""
     h = await setup(dut)
     await h.write_dmem(0x100, list(b"123456789"))
-    await h.load(0, """
+    prog = """
         LDI R4, 0x100
         LDI R5, 9
 l:      LOAD R1, [R4]+
-        CRC R1, 8
+        CRC R1, 8{order}
         DJNZ R5, l
         CRCRD R2, L
         CRCRD R3, H, CLR
         CRCRD R6, L
 end:    JMP end
-    """)
-    cases = [  # name, poly, mode (width-1, [5] reflected, [6] init ones, [7] final XOR), check
-        ("CRC-16/ARC", 0x8005, 0x2F, 0xBB3D),
-        ("CRC-16/USB", 0x8005, 0xEF, 0xB4C8),
-        ("CRC-8/MAXIM", 0x31, 0x27, 0xA1),
-        ("CRC-32", 0x04C11DB7, 0xFF, 0xCBF43926),
-        ("CRC-16/CCITT-FALSE", 0x1021, 0x4F, 0x29B1),
-        ("CRC-5/USB", 0x05, 0xE4, 0x19),
+    """
+    cases = [  # name, poly, width, reflected, init ones, final XOR, check
+        ("CRC-16/ARC", 0x8005, 16, True, False, False, 0xBB3D),
+        ("CRC-16/USB", 0x8005, 16, True, True, True, 0xB4C8),
+        ("CRC-8/MAXIM", 0x31, 8, True, False, False, 0xA1),
+        ("CRC-32", 0x04C11DB7, 32, True, True, True, 0xCBF43926),
+        ("CRC-16/CCITT-FALSE", 0x1021, 16, False, True, False, 0x29B1),
+        ("CRC-8/SMBUS", 0x07, 8, False, False, False, 0xF4),
+        ("CRC-5/USB", 0x05, 5, True, True, True, 0x19),
     ]
-    assert await h.read_cfg(0x10, 5) == [0x05, 0x80, 0, 0, 0x2F], "reset: CRC-16/ARC"
-    for name, poly, mode, check in cases:
-        await h.write_cfg(0x10, list(poly.to_bytes(4, "little")) + [mode])
+    assert await h.read_cfg(0x10, 8) == [0x01, 0xA0, 0, 0, 0, 0, 0, 0], "reset: CRC-16/ARC"
+    for name, poly, width, refl, ones, xout, check in cases:
+        cfg = crc_config(poly, width, refl, ones)
+        await h.write_cfg(0x10, cfg)
+        await h.halt(1)
+        await h.load(0, prog.format(order=", LSB" if refl else ""))
         await h.restart(1)                         # RESTART puts the CRC at its start value
         await ClockCycles(dut.clk, 400)
         await h.halt(1)
         r = (await h.peek(0))["regs"]
-        assert (r[3] << 16) | r[2] == check, f"{name}: {(r[3] << 16) | r[2]:#x} != {check:#x}"
-        start = 0 if not mode & 0x40 else ((1 << ((mode & 31) + 1)) - 1)
-        start ^= ((1 << ((mode & 31) + 1)) - 1) if mode & 0x80 else 0
-        assert r[6] == start & 0xFFFF, f"{name}: CLR restarts the CRC"
+        raw = (r[3] << 16) | r[2]
+        mask = (1 << width) - 1
+        v = (raw & mask) if refl else (raw >> (32 - width))
+        if xout:
+            v ^= mask
+        assert v == check, f"{name}: {v:#x} != {check:#x}"
+        assert r[6] == int.from_bytes(bytes(cfg[4:6]), "little"), f"{name}: CLR restarts the CRC"
 
 
 @cocotb.test()
@@ -1790,7 +1809,7 @@ async def test_usb_ls_tx_helpers(dut):
     does NRZI, bit stuffing, the D+/D- pair and the EOP, chained byte to byte on the 40-clock grid,
     and the CRC unit computes CRC16 (one program, one core; the payload comes from the host FIFO)."""
     h = await setup(dut)
-    await h.write_cfg(0x10, [0x05, 0x80, 0, 0, 0xEF])   # CRC-16/USB: 0x8005, 16 bits, reflected, ~init, ~out
+    await h.write_cfg(0x10, crc_config(0x8005, 16, True, True))   # CRC-16/USB (final XOR in code)
     await h.load(0, """
         PINOWN R6, UIO, CLAIM, 0x03 ; D+ (uio0) and D- (uio1)
         LDI   R5, 3
@@ -1810,10 +1829,11 @@ go:     PULL  R1                    ; PID
         OUT_S R1, 1, 8, PAIR 0      ; PID
         BR    EQ, R2, 0, crc
 byte:   PULL  R1
-        CRC   R1, 8
+        CRC   R1, 8, LSB
         OUT_S R1, 1, 8, PAIR 0
         DJNZ  R2, byte
 crc:    CRCRD R7, L
+        NOT   R7, R7                ; CRC-16/USB final XOR
         OUT_S R7, 1, 8, PAIR 0
         SWAP  R7, R7
         OUT_S R7, 1, 8, PAIR 0
@@ -1861,7 +1881,7 @@ async def test_usb_ls_rx_helpers(dut):
     sender runs at 41 clocks per bit against RATE 40 (2.5 % off): without resync on the line edges
     the sample point would drift out of the bit within a packet."""
     h = await setup(dut)
-    await h.write_cfg(0x10, [0x05, 0x80, 0, 0, 0xEF])   # CRC-16/USB
+    await h.write_cfg(0x10, crc_config(0x8005, 16, True, True))   # CRC-16/USB
     await h.load(0, """
         LDI   R4, 0x100
         RATE  40
@@ -1878,7 +1898,8 @@ d:      IN_S  R1, 1, 8, PAIR 0
         BRBIT R1, 15, 1, eop        ; SE0: end of packet
         STORE R1, [R4]+
         JMP   d
-eop:    CRCRD R7, L                 ; the CRC over payload + CRC16
+eop:    CRCRD R7, L                 ; the CRC over payload + CRC16 (LSB-first transfers: reflected)
+        NOT   R7, R7
         SUB   R4, R4, 0x100
 end:    JMP   end
     """)

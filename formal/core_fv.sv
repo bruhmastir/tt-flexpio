@@ -50,7 +50,7 @@ module core_fv (
 		.mbox_send_stall(mbox_send_stall), .mbox_recv_stall(mbox_recv_stall), .mbox_recv_wr(mbox_recv_wr),
 		.mbox_recv_data(mbox_recv_data), .mbox_in_map(mbox_in_map), .mbox_out_map(mbox_out_map),
 		.h2c_head(h2c_head), .h2c_empty(h2c_empty), .h2c_level(4'd0), .c2h_full(c2h_full), .c2h_level(4'd0),
-		.crc_poly(32'd0), .crc_mode(8'd0),
+		.crc_poly(32'd0), .crc_init(32'd0),
 		.c2h_wr(c2h_wr), .c2h_data(), .h2c_rd(h2c_rd), .irq_set(irq_set),
 		.dbg_reg(4'd0), .dbg_reg_data(), .pc_e(pc_e), .status0(), .stack_depth(),
 		.f_ir(f_ir), .f_exec(f_exec), .f_retire(f_retire), .f_take(f_take), .f_advance(f_advance), .f_jt(f_jt)
