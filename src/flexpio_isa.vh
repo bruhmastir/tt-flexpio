@@ -29,7 +29,7 @@ localparam [5:0] OP_IN_S    = 6'b000110;  // B  IN_S Rd, pin, bits [,flags]:  da
 localparam [5:0] OP_OUT_S   = 6'b000111;  // B  OUT_S Rs, pin, bits [,flags]: Rs in [22:19], rest as IN_S
 localparam [5:0] OP_RATE    = 6'b001000;  // B  RATE Rn:  Ra = Rn, bit period N = Rn (0 = 65536)
 localparam [5:0] OP_RATEI   = 6'b001001;  // B  RATE #n:  [15:0] (0 = 65536)
-localparam [5:0] OP_SERMODE = 6'b001010;  // D  SERMODE #mode: [7:0] (helper 2)
+localparam [5:0] OP_SERMODE = 6'b001010;  // B  SERMODE #mode: [7:0] (helper 2)
 
 // ---- Stalls, memory, messages (01xxxx) ----
 localparam [5:0] OP_WAIT    = 6'b010000;  // B  WAIT Rpat, G, Rmask [,Rt]: Rd field = Rt, Ra = pattern, Rb = mask, timeout [2]

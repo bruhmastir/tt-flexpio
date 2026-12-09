@@ -110,7 +110,7 @@ module core #(
 	wire        valid_e, run, resume, redirect, advance;
 	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
 	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
-	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd, o_sermode;
 	wire o_ctl, o_bform, o_wt;
 	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
@@ -121,7 +121,7 @@ module core #(
 		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
 		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
 		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
-		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq), .o_crc(o_crc), .o_crcrd(o_crcrd),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq), .o_crc(o_crc), .o_crcrd(o_crcrd), .o_sermode(o_sermode),
 		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
 	);
 
@@ -263,12 +263,12 @@ module core #(
 
 	// ------------------------------------------------------------------ mailbox
 	// ------------------------------------------------------------------ CRC unit (helper 1)
-	wire        crc_busy;
+	wire        crc_busy, s_feed, s_feed_bit;
 	wire [31:0] crc_val;
 	crc_unit u_crc (
 		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .mode(crc_mode),
 		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .clr(finish && o_crcrd && ir[1]),
-		.feed(1'b0), .feed_bit(1'b0), .busy(crc_busy), .value(crc_val)
+		.feed(s_feed), .feed_bit(s_feed_bit), .busy(crc_busy), .value(crc_val)
 	);
 
 	assign c2h_wr   = finish && o_push;
@@ -285,11 +285,12 @@ module core #(
 	serial_unit u_serial (
 		.clk(clk), .rst_n(rst_n), .restart(restart), .run(exec),
 		.is_rate(finish && (o_rate || o_ratei)), .rate_val(o_ratei ? ir[15:0] : ra),
+		.is_mode(finish && o_sermode), .mode_val(ir[7:0]),
 		.is_out_s(o_out_s), .is_in_s(o_in_s),
 		.data_pin(ir[18:14]), .clk_pin(ir[13:9]), .bit_count(ir[8:5]), .flags(ir[3:0]),
 		.tx_data(rc), .pins(pins_in),
 		.stall(s_stall), .busy(s_busy), .rate_m1_o(rate_m1), .rx_data(s_rx),
-		.alt_sel(alt_sel), .alt_out(alt_out)
+		.alt_sel(alt_sel), .alt_out(alt_out), .crc_feed(s_feed), .crc_bit(s_feed_bit)
 	);
 
 	// ------------------------------------------------------------------ register write (one port)
