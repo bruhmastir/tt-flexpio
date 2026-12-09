@@ -29,9 +29,9 @@
   "CLOCK_PERIOD": 16.7,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
-  "//hold_margin": "Lowered from 0.1 / 0.05 (step 9, 2026-12-05): the margin made the flow pad pc_f's short hold-my-value path (+0.03 ns real hold slack) with a 0.63 ns delay cell at pc_f's D input, which the setup-critical SRAM -> next-PC path also passes through. Real hold violations are still fixed, and sign-off fails the run if any remain. Raised to 0.05 / 0.05 (step 10, 2026-12-05, user) for run-to-run variation, after imem.v's forward data was moved off the halt/stall path so the padding lands on short paths only.",
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "//hold_margin": "Lowered from 0.1 / 0.05 (step 9, 2026-12-05): the margin made the flow pad pc_f's short hold-my-value path (+0.03 ns real hold slack) with a 0.63 ns delay cell at pc_f's D input, which the setup-critical SRAM -> next-PC path also passes through. Real hold violations are still fixed, and sign-off fails the run if any remain. Raised to 0.05 / 0.05 (step 10, 2026-12-05, user) for run-to-run variation, after imem.v's forward data was moved off the halt/stall path so the padding lands on short paths only. Raised to 0.1 / 0.1 (2026-12-09): the early Ra/Rb read made short flop -> 16:1 mux -> flop paths; 34dc1ed failed hold by 2.5 ps at the fast corner, and the user wants >= 0.03 ns real hold.",
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.1,
 
   "//post_grt_timing": "Repair setup again after global routing, on its wire estimates (2026-12-08): before this the last setup repair ran after CTS on placement estimates, which saw -0.6 ns at the slow corner where sign-off found -6.9 ns.",
   "RUN_POST_GRT_RESIZER_TIMING": 1,
