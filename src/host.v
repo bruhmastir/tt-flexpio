@@ -34,7 +34,7 @@ module host #(
 	// Cores
 	output reg  [1:0]  halted,
 	output wire [1:0]  restart,
-	output wire [3:0]  dbg_reg,       // PEEK: register index
+	output reg  [3:0]  dbg_reg,       // PEEK: register index
 	input  wire [31:0] dbg_data,      // per core
 	input  wire [17:0] pc_e,
 	input  wire [15:0] status0,
@@ -208,7 +208,12 @@ module host #(
 	end
 
 	// PEEK: byte creg of the snapshot of core tcore (bytes 2..33: R0..R15, high byte first)
-	assign dbg_reg = sel[5:1] - 5'd1;
+	// dbg_reg is registered (timing, 2026-12-09): sel comes from the byte now arriving, and dbg_reg
+	// drives the core's shared Rd read port, whose stall logic decides finish. PEEK data passes dbg_q
+	// in the core as well, so it is two clocks behind sel, far less than an SPI byte.
+	always @(posedge clk or negedge rst_n)
+		if (!rst_n) dbg_reg <= 4'd0;
+		else        dbg_reg <= sel[5:1] - 5'd1;
 	wire [15:0] pk_r = sel_core ? dbg_data[31:16] : dbg_data[15:0];
 	reg  [7:0]  peek_q;
 	always @(*) begin
