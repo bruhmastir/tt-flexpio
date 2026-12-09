@@ -24,6 +24,7 @@ PROJECT_SOURCES += dmem.v
 PROJECT_SOURCES += host.v
 PROJECT_SOURCES += mailbox.v
 PROJECT_SOURCES += fifo8.v
+PROJECT_SOURCES += crc_unit.v
 
 ifneq ($(GATES),yes)
 

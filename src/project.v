@@ -88,6 +88,7 @@ module tt_um_bruhmastir_flexpio #(
 			.h2c_head(h2c_head[c*8 +: 8]), .h2c_empty(h2c_empty[c]), .h2c_level(h2c_level[c*4 +: 4]),
 			.c2h_full(c2h_full[c]), .c2h_level(c2h_level[c*4 +: 4]), .c2h_wr(c2h_wr[c]),
 			.c2h_data(c2h_data[c*8 +: 8]), .h2c_rd(h2c_rd[c]), .irq_set(irq_set[c]),
+			.crc_poly(crc_poly), .crc_mode(crc_mode),
 			.mbox_in_map(mb_in_map[c*8 +: 8]), .mbox_out_map(mb_out_map[c*8 +: 8]),
 			.dbg_reg(dbg_reg), .dbg_reg_data(dbg_data[c*16 +: 16]), .pc_e(pc_e[c*9 +: 9]),
 			.status0(status0[c*8 +: 8]), .stack_depth(stack_depth[c*3 +: 3])
@@ -162,7 +163,8 @@ module tt_um_bruhmastir_flexpio #(
 
 	// ---- host port ----
 	wire sdo;
-	wire [7:0] dbg_cfg;
+	wire [7:0] dbg_cfg, crc_mode;
+	wire [31:0] crc_poly;
 	host #(.REV(8'd1)) u_host (
 		.clk(clk), .rst_n(rst_n), .cs_n(ui_s2[7]), .sck(ui_s2[6]), .sdi(ui_s2[5]), .sdo(sdo),
 		.halted(halted), .restart(restart), .dbg_reg(dbg_reg), .dbg_data(dbg_data), .pc_e(pc_e),
@@ -176,7 +178,7 @@ module tt_um_bruhmastir_flexpio #(
 		.uio_owner(uio_owner), .uio_free(uio_free), .uo_owner(uo_owner), .uo_free(uo_free),
 		.h2c_wr(h_h2c_wr), .h2c_wdata(h_h2c_wdata), .h2c_full(h2c_full), .c2h_rd(h_c2h_rd),
 		.c2h_head(c2h_head), .c2h_level(c2h_level), .irq_set(irq_set), .irq(irq),
-		.ss_base(ss_base), .dbg_cfg(dbg_cfg), .wprot(wprot), .ev_wp_fault(wp_fault), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
+		.ss_base(ss_base), .dbg_cfg(dbg_cfg), .crc_poly(crc_poly), .crc_mode(crc_mode), .wprot(wprot), .ev_wp_fault(wp_fault), .ev_collision(dm_coll | im_coll0 | im_coll1), .ev_pin_fault(pin_fault)
 	);
 
 	// ---- DBG live view (config 0x08): uo[6:0] shows one core's state instead of its pins ----
