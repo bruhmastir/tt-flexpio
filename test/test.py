@@ -621,6 +621,43 @@ end:    JMP end
 
 
 @cocotb.test()
+async def test_crc_unit(dut):
+    """Standard check values of "123456789" for the CRCs the helper is meant for."""
+    h = await setup(dut)
+    await h.write_dmem(0x100, list(b"123456789"))
+    await h.load(0, """
+        LDI R4, 0x100
+        LDI R5, 9
+l:      LOAD R1, [R4]+
+        CRC R1, 8
+        DJNZ R5, l
+        CRCRD R2, L
+        CRCRD R3, H, CLR
+        CRCRD R6, L
+end:    JMP end
+    """)
+    cases = [  # name, poly, mode (width-1, [5] reflected, [6] init ones, [7] final XOR), check
+        ("CRC-16/ARC", 0x8005, 0x2F, 0xBB3D),
+        ("CRC-16/USB", 0x8005, 0xEF, 0xB4C8),
+        ("CRC-8/MAXIM", 0x31, 0x27, 0xA1),
+        ("CRC-32", 0x04C11DB7, 0xFF, 0xCBF43926),
+        ("CRC-16/CCITT-FALSE", 0x1021, 0x4F, 0x29B1),
+        ("CRC-5/USB", 0x05, 0xE4, 0x19),
+    ]
+    assert await h.read_cfg(0x10, 5) == [0x05, 0x80, 0, 0, 0x2F], "reset: CRC-16/ARC"
+    for name, poly, mode, check in cases:
+        await h.write_cfg(0x10, list(poly.to_bytes(4, "little")) + [mode])
+        await h.restart(1)                         # RESTART puts the CRC at its start value
+        await ClockCycles(dut.clk, 400)
+        await h.halt(1)
+        r = (await h.peek(0))["regs"]
+        assert (r[3] << 16) | r[2] == check, f"{name}: {(r[3] << 16) | r[2]:#x} != {check:#x}"
+        start = 0 if not mode & 0x40 else ((1 << ((mode & 31) + 1)) - 1)
+        start ^= ((1 << ((mode & 31) + 1)) - 1) if mode & 0x80 else 0
+        assert r[6] == start & 0xFFFF, f"{name}: CLR restarts the CRC"
+
+
+@cocotb.test()
 async def test_mailbox_16bit(dut):
     h = await setup(dut)
     await h.load(0, """

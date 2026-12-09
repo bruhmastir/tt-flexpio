@@ -40,6 +40,8 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     SEND n, Rs      RECV Rd, n      MBOX Rd, IN | OUT
     PUSH Rs         PULL Rd         FSTAT Rd, IN | OUT      IRQ     (host FIFOs: PUSH / PULL stall
                     while full / empty; FSTAT IN = bytes from the host, OUT = free slots to it)
+    CRC Rs, n       CRCRD Rd, L|H[, CLR]    (CRC unit: shift n = 1-16 bits of Rs in, 1 per clock in
+                    the background; read 16 bits of the result, CLR restarts it; config 0x10-0x14)
   Data and ALU:
     LDI    Rd, imm16 | label
     MOV    Rd, Ra
@@ -56,8 +58,8 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
                                          from core k waiting / room in the queue to core k
     NOP
 
-Numbers: 12, 0x0C, 0b1100, or a .equ name. Deferred instructions (CRC, CRCRD,
-SERMODE) are rejected until they exist. v2 instructions whose meaning changed
+Numbers: 12, 0x0C, 0b1100, or a .equ name. Deferred instructions
+(SERMODE) are rejected until they exist. v2 instructions whose meaning changed
 (PAGE, JMPA, JMPB, the 3-register STORE, the L/H LOAD, the 2-register RATE, the v2 PINOWN) are
 rejected with a hint.
 """
@@ -90,7 +92,7 @@ CONDS = {k[5:]: v for k, v in ISA.items() if k.startswith("COND_")}
 MODES = {k[5:]: v for k, v in ISA.items() if k.startswith("MODE_")}
 GROUPS = {"UIO": ISA["G_UIO"], "UO": ISA["G_UO"], "UI": ISA["G_UI"], "G0": 0, "G1": 1, "G2": 2}
 
-DEFERRED = {"CRC", "CRCRD", "SERMODE"}
+DEFERRED = {"SERMODE"}
 QCONDS = {"HDATA": 0, "HROOM": 1, "MSG": 2, "ROOM": 3}
 V2_ONLY = {
     "PAGE": "v3 has no pages: every jump reaches all 512 words",
@@ -102,7 +104,7 @@ SHIFTS = ("SHL", "SHR", "ROL", "ROR")
 UNARY = ("NOT", "SWAP", "BREV", "BREVB", "PAR")
 MNEMONICS = {"NOP", "IN_P", "OUT_P", "OUT_I", "PINOWN", "IN_S", "OUT_S", "RATE", "WAIT", "DELAY",
              "LOAD", "LOAD.W", "STORE", "STORE.W", "SEND", "RECV", "MBOX", "CSTORE", "LDI", "MOV",
-             "PUSH", "PULL", "FSTAT", "IRQ",
+             "PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD",
              "JMP", "CALL", "RET", "BR", "BRBIT", "DJNZ", "JMPR", "BRQ"} | set(BINARY) | set(SHIFTS) | set(UNARY)
 
 
@@ -434,6 +436,23 @@ def _encode(no, op, args, symbols):
         if d not in ("IN", "OUT"):
             err(f"unknown direction '{args[1]}' (use IN, OUT)")
         return word("FSTAT", (reg(args[0]) << RD) | (d == "OUT"))
+
+    if op == "CRC":
+        need(2)
+        return word("CRC", (reg(args[0]) << RA) | (num(args[1], 1, 16, "bit count") & 15))
+
+    if op == "CRCRD":
+        if len(args) not in (2, 3):
+            err("needs Rd, L|H[, CLR]")
+        h = args[1].upper()
+        if h not in ("L", "H"):
+            err(f"unknown half '{args[1]}' (use L, H)")
+        clr = 0
+        if len(args) == 3:
+            if args[2].upper() != "CLR":
+                err(f"unknown option '{args[2]}' (use CLR)")
+            clr = 2
+        return word("CRCRD", (reg(args[0]) << RD) | (h == "H") | clr)
 
     if op == "IRQ":
         need(0)

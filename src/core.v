@@ -82,6 +82,8 @@ module core #(
 	output wire [7:0]  c2h_data,
 	output wire        h2c_rd,        // PULL finishes: drop the head byte
 	output wire        irq_set,       // IRQ finishes
+	input  wire [31:0] crc_poly,      // CRC unit config (host 0x10-0x14, shared by the cores)
+	input  wire [7:0]  crc_mode,
 	input  wire [7:0]  mbox_in_map,
 	input  wire [7:0]  mbox_out_map,
 
@@ -97,7 +99,8 @@ module core #(
 	output wire        f_exec,        // an instruction is in execute and the core runs,
 	output wire        f_retire,      // it completes this cycle (a LOAD: its first cycle),
 	output wire        f_take,        // a control instruction takes its jump,
-	output wire        f_advance      // the instruction register loads the memory output
+	output wire        f_advance,     // the instruction register loads the memory output
+	output wire [8:0]  f_jt           // the jump target (JMPR: base + Ra)
 `endif
 );
 	`include "flexpio_isa.vh"
@@ -107,7 +110,7 @@ module core #(
 	wire        valid_e, run, resume, redirect, advance;
 	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
 	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
-	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd;
 	wire o_ctl, o_bform, o_wt;
 	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
@@ -118,7 +121,7 @@ module core #(
 		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
 		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
 		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
-		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq), .o_crc(o_crc), .o_crcrd(o_crcrd),
 		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
 	);
 
@@ -190,7 +193,8 @@ module core #(
 	);
 
 	wire mb_stall = (o_send && mbox_send_stall) || (o_recv && mbox_recv_stall);
-	wire hf_stall = (o_push && c2h_full) || (o_pull && h2c_empty);         // host FIFOs
+	wire hf_stall = (o_push && c2h_full) || (o_pull && h2c_empty)          // host FIFOs
+	             || ((o_crc || o_crcrd) && crc_busy);                      // CRC unit still shifting
 	wire stalled  = d_stall || w_stall || s_stall || mb_stall || hf_stall || o_load;   // a LOAD always holds once
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
@@ -258,6 +262,15 @@ module core #(
 	assign own_free = ir[4];
 
 	// ------------------------------------------------------------------ mailbox
+	// ------------------------------------------------------------------ CRC unit (helper 1)
+	wire        crc_busy;
+	wire [31:0] crc_val;
+	crc_unit u_crc (
+		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .mode(crc_mode),
+		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .clr(finish && o_crcrd && ir[1]),
+		.feed(1'b0), .feed_bit(1'b0), .busy(crc_busy), .value(crc_val)
+	);
+
 	assign c2h_wr   = finish && o_push;
 	assign c2h_data = ra[7:0];
 	assign h2c_rd   = finish && o_pull;
@@ -303,13 +316,14 @@ module core #(
 		else if (o_pinown)                 wr_d = {8'd0, own_held};
 		else if (o_pull)                   wr_d = {8'd0, h2c_head};
 		else if (o_fstat)                  wr_d = {12'd0, ir[0] ? 4'd8 - c2h_level : h2c_level};
+		else if (o_crcrd)                  wr_d = ir[0] ? crc_val[31:16] : crc_val[15:0];
 	end
 	always @(*) begin
 		wr_en = 1'b0;
 		if (ld2)                           wr_en = 1'b1;
 		else if (finish_ld1)               wr_en = ir[4];
 		else if (finish) begin
-			if (o_ldi || o_mov || o_djnz || o_in_p || o_in_pi || o_in_s || o_mbox || o_pinown || o_pull || o_fstat) wr_en = 1'b1;
+			if (o_ldi || o_mov || o_djnz || o_in_p || o_in_pi || o_in_s || o_mbox || o_pinown || o_pull || o_fstat || o_crcrd) wr_en = 1'b1;
 			else if (o_alu || o_alui)      wr_en = alu_wr;
 			else if (o_store)              wr_en = ir[4];
 			else if (o_wt)                 wr_en = w_to;
@@ -323,6 +337,7 @@ module core #(
 	assign f_retire  = finish || finish_ld1;
 	assign f_take    = take;
 	assign f_advance = advance;
+	assign f_jt      = jt;
 `endif
 
 	assign status0 = {halted, exec && stalled, ld2, d_stall && exec, w_stall && exec, s_busy,

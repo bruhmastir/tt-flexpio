@@ -7,7 +7,7 @@ module decoder (
 	output wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei,
 	output wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore,
 	output wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz,
-	output wire o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq,
+	output wire o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd,
 	output wire o_ctl,          // control instruction: 2 cycles, taken or not
 	output wire o_bform,        // branch register layout (Ra [20:17], Rb [16:13])
 	output wire o_wt,           // WAIT, either form
@@ -34,6 +34,7 @@ module decoder (
 	assign o_brbit  = op == OP_BRBIT;   assign o_djnz   = op == OP_DJNZ;
 	assign o_push   = op == OP_PUSH;    assign o_pull   = op == OP_PULL;
 	assign o_fstat  = op == OP_FSTAT;   assign o_irq    = op == OP_IRQ;
+	assign o_crc    = op == OP_CRC;     assign o_crcrd  = op == OP_CRCRD;
 	assign o_jmpr   = op == OP_JMPR;    assign o_brq    = op == OP_BRQ;
 	assign o_bform  = o_br || o_bri || o_brbit || o_djnz;
 	assign o_ctl    = o_jmp || o_call || o_ret || o_bform || o_jmpr || o_brq;
