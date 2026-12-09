@@ -42,6 +42,10 @@
   "RUN_POST_GRT_DESIGN_REPAIR": 1,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
+  "//max_wire_length": "Buffer wires longer than 400 um in the design repair (2026-12-09): run 151849b (+2.20 ns) lost about 4.6 ns of its worst path to two 1x gates driving long wires (0.16-0.2 pF, 2.0 and 2.6 ns each), which the slew/cap repair left alone.",
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
 
