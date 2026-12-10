@@ -94,7 +94,10 @@ def regions(reader, regions):
         n = 0
         for inst in block.getInsts():
             b = label.get(inst.getName())
-            if b is not None and rx.match(b) and not inst.isFixed():
+            # only movable standard cells: macros (the SRAMs, labelled through their nets) and
+            # anything pre-placed (tap cells, FIRM / FIXED) stay out of the groups
+            movable = inst.getPlacementStatus() not in ("FIRM", "LOCKED", "FIXED", "COVER")
+            if b is not None and rx.match(b) and movable and not inst.getMaster().isBlock():
                 group.addInst(inst)
                 n += 1
         print(f"[regions] {name}: {n} instances in ({box}) for /{pattern}/")
