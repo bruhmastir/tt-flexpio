@@ -85,12 +85,17 @@ def regions(reader, regions):
         x0, y0, x1, y1 = [int(round(float(v) * dbu)) for v in box.split(",")]
         region = make_region(block, name)
         make_box(region, x0, y0, x1, y1)
+        # global placement (gpl) only places groups that belong to a power domain, each inside its
+        # region; detailed placement keeps group members in their region
+        group = odb.dbGroup.create(region, name) if hasattr(odb.dbGroup, "create") else odb.dbGroup_create(region, name)
+        pd = odb.dbPowerDomain.create(block, name) if hasattr(odb.dbPowerDomain, "create") else odb.dbPowerDomain_create(block, name)
+        pd.setGroup(group)
         rx = re.compile(pattern)
         n = 0
         for inst in block.getInsts():
             b = label.get(inst.getName())
             if b is not None and rx.match(b) and not inst.isFixed():
-                region.addInst(inst)
+                group.addInst(inst)
                 n += 1
         print(f"[regions] {name}: {n} instances in ({box}) for /{pattern}/")
 
