@@ -100,7 +100,11 @@ module serial_unit (
 	wire [1:0] code     = mode[1:0];
 	wire       nrzi     = code == 2'd1 || code == 2'd2;
 	wire       stuffing = code == 2'd2;
+`ifdef FLEXPIO_NO_CHAIN
+	wire       chain    = 1'b0;          // measurement build: no transmit chaining
+`else
 	wire       chain    = mode[5];
+`endif
 
 	wire [16:0] n_full = {1'b0, rate_m1} + 17'd1;
 	wire [15:0] mid    = n_full[16:1];
@@ -158,7 +162,11 @@ module serial_unit (
 			last_in <= sample_bit;
 			if (run && is_rate) rate_m1 <= rate_val - 16'd1;
 			if (run && is_mode) begin
+`ifdef FLEXPIO_NO_LINECODE
+				mode <= mode_val & 8'h20;        // measurement build: only the chaining bit
+`else
 				mode <= mode_val;
+`endif
 				if (mode_val[1:0] != code) begin      // a new line code starts from idle
 					lvl <= 1'b1; prev <= 1'b1; ones_tx <= 3'd0; ones_rx <= 3'd0; stuff_due <= 1'b0;
 				end

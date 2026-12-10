@@ -93,13 +93,23 @@ module tt_um_bruhmastir_flexpio #(
 			.dbg_reg(dbg_reg), .dbg_reg_data(dbg_data[c*16 +: 16]), .pc_e(pc_e[c*9 +: 9]),
 			.status0(status0[c*8 +: 8]), .stack_depth(stack_depth[c*3 +: 3])
 		);
+`ifdef FLEXPIO_NO_FIFO
+		// measurement build: no host FIFOs (PULL waits forever, PUSH too; POP returns 0)
+		assign h2c_head[c*8 +: 8] = 8'd0; assign h2c_empty[c] = 1'b1; assign h2c_full[c] = 1'b1;
+		assign h2c_level[c*4 +: 4] = 4'd0; assign c2h_head[c*8 +: 8] = 8'd0; assign c2h_empty[c] = 1'b1;
+		assign c2h_full[c] = 1'b1; assign c2h_level[c*4 +: 4] = 4'd0;
+`else
 		fifo8 u_h2c (.clk(clk), .rst_n(rst_n), .clear(restart[c]), .wr(h_h2c_wr[c]), .wdata(h_h2c_wdata),
 			.rd(h2c_rd[c]), .head(h2c_head[c*8 +: 8]), .empty(h2c_empty[c]), .full(h2c_full[c]),
 			.level(h2c_level[c*4 +: 4]));
 		fifo8 u_c2h (.clk(clk), .rst_n(rst_n), .clear(restart[c]), .wr(c2h_wr[c]), .wdata(c2h_data[c*8 +: 8]),
 			.rd(h_c2h_rd[c]), .head(c2h_head[c*8 +: 8]), .empty(c2h_empty[c]), .full(c2h_full[c]),
 			.level(c2h_level[c*4 +: 4]));
+`endif
 	end endgenerate
+`ifdef FLEXPIO_NO_FIFO
+	wire _unused_fifo = &{h_h2c_wr, h_h2c_wdata, h2c_rd, c2h_wr, c2h_data, h_c2h_rd, c2h_empty, 1'b0};
+`endif
 
 	// ---- instruction memories (explicit instances: flat macro names u_imem0.u_sram, u_imem1.u_sram) ----
 	wire        h_im_wr, h_im_core;

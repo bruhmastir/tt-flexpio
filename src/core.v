@@ -265,11 +265,17 @@ module core #(
 	// ------------------------------------------------------------------ CRC unit (helper 1)
 	wire        crc_busy, s_feed, s_feed_bit, s_feed_lsb;
 	wire [31:0] crc_val;
+`ifdef FLEXPIO_NO_CRC
+	assign crc_busy = 1'b0;                 // measurement build: no CRC unit
+	assign crc_val  = 32'd0;
+	wire   _unused_crc = &{crc_poly, crc_init, s_feed, s_feed_bit, s_feed_lsb, 1'b0};
+`else
 	crc_unit u_crc (
 		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .init(crc_init),
 		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .lsb(ir[4]), .clr(finish && o_crcrd && ir[1]),
 		.feed(s_feed), .feed_bit(s_feed_bit), .feed_lsb(s_feed_lsb), .busy(crc_busy), .crc(crc_val)
 	);
+`endif
 
 	assign c2h_wr   = finish && o_push;
 	assign c2h_data = ra[7:0];
