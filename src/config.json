@@ -149,6 +149,8 @@
 
   "//grt_congestion": "1 again (2026-12-07): with the floorplan obstructions global routing ends with only 39 overflows (run e799a24), which detailed routing should clear. Was 0 while runs left thousands, so they stopped after global routing instead of at the 6 h CI limit.",
   "//allow_congestion_timing": "v3-timing only (2026-12-08): run e5f9dd5 routed with 0 overflow, then the post-GRT setup repair left 4 overflows and the flow stopped. Detailed routing clears a handful; the floorplan branch keeps 0 (fail fast).",
+  "//grt_adjustment": "0.15 instead of the default 0.3 (2026-12-10): with every v3 feature global routing overflowed 2,412 times at 0.3 and 9 at 0.15 (diagnostic bd8f0cd). It is only the global router's reserve; detailed routing uses the real tracks. Revert by deleting this key.",
+  "GRT_ADJUSTMENT": 0.15,
   "GRT_ALLOW_CONGESTION": 1,
 
   "FP_IO_HLENGTH": 2,
