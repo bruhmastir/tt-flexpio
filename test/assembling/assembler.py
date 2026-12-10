@@ -43,8 +43,9 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
                     while full / empty; FSTAT IN = bytes from the host, OUT = free slots to it)
     CRC Rs, n[, LSB]  CRCRD Rd, L|H[, CLR]  (CRC unit: shift n = 1-16 bits of Rs in, 1 per clock in
                     the background, MSB-first or LSB-first (reflected); read 16 bits of the 32-bit
-                    register, CLR restarts it; polynomial / start value at config 0x10-0x17, aligned
-                    by the host: see crc_unit.v)
+                    register, CLR restarts it)
+    CRCCFG Rhi, Rlo, POLY|INIT   the core's CRC polynomial / start value = {Rhi, Rlo}, aligned
+                    as crc_unit.v describes (reset: CRC-16/ARC)
     SERMODE PLAIN|NRZI|STUFF|MANCH[, DIFF][, CRC][, SE0][, CHAIN][, RESYNC]   serial line coding (serial_unit.v)
   Data and ALU:
     LDI    Rd, imm16 | label
@@ -108,7 +109,7 @@ SHIFTS = ("SHL", "SHR", "ROL", "ROR")
 UNARY = ("NOT", "SWAP", "BREV", "BREVB", "PAR")
 MNEMONICS = {"NOP", "IN_P", "OUT_P", "OUT_I", "PINOWN", "IN_S", "OUT_S", "RATE", "WAIT", "DELAY",
              "LOAD", "LOAD.W", "STORE", "STORE.W", "SEND", "RECV", "MBOX", "CSTORE", "LDI", "MOV",
-             "PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD", "SERMODE",
+             "PUSH", "PULL", "FSTAT", "IRQ", "CRC", "CRCRD", "CRCCFG", "SERMODE",
              "JMP", "CALL", "RET", "BR", "BRBIT", "DJNZ", "JMPR", "BRQ"} | set(BINARY) | set(SHIFTS) | set(UNARY)
 
 
@@ -455,6 +456,13 @@ def _encode(no, op, args, symbols):
                 err(f"unknown bit order '{args[2]}' (use LSB, MSB)")
             lsb = args[2].upper() == "LSB"
         return word("CRC", (reg(args[0]) << RA) | (lsb << 4) | (num(args[1], 1, 16, "bit count") & 15))
+
+    if op == "CRCCFG":
+        need(3)
+        w = args[2].upper()
+        if w not in ("POLY", "INIT"):
+            err(f"'{args[2]}' must be POLY or INIT")
+        return word("CRCCFG", (reg(args[0]) << RA) | (reg(args[1]) << RB) | (w == "INIT"))
 
     if op == "CRCRD":
         if len(args) not in (2, 3):

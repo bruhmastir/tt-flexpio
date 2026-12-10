@@ -46,6 +46,7 @@ localparam [5:0] OP_FSTAT   = 6'b011011;  // B  FSTAT Rd, IN|OUT: [0] (host FIFO
 localparam [5:0] OP_IRQ     = 6'b011100;  // B  IRQ
 localparam [5:0] OP_CSTORE  = 6'b011101;  // B  CSTORE core, Raddr, Rhi, Rlo: Rhi [22:19], Raddr [18:15], Rlo [14:11], core [10:8]
 localparam [5:0] OP_CRC     = 6'b011110;  // B  CRC Rs, bits[, LSB]: Ra = Rs, bits [3:0] (0 = 16), [4] LSB-first (helper 1)
+localparam [5:0] OP_CRCCFG  = 6'b001011;  // B  CRCCFG Ra, Rb, POLY|INIT: {Ra, Rb} into the CRC polynomial / start value, [0] INIT
 localparam [5:0] OP_CRCRD   = 6'b011111;  // B  CRCRD Rd, L|H[, CLR]: [0] high half, [1] restart the CRC (helper 1)
 
 // ---- Data and ALU (10xxxx) ----

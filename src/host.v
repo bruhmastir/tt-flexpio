@@ -78,8 +78,6 @@ module host #(
 	output reg  [9:0]  ss_base,
 	output reg  [7:0]  dbg_cfg,       // config 0x08: DBG live view on uo[6:0]
 	output reg  [7:0]  wprot,         // config 0x07: data-memory write protection (1 = may write)
-	output reg  [31:0] crc_poly,      // config 0x10-0x13 (low byte first): CRC polynomial
-	output reg  [31:0] crc_init,      // config 0x14-0x17 (low byte first): CRC start value
 	input  wire [1:0]  ev_collision,  // pulses per core
 	input  wire [1:0]  ev_pin_fault,
 	input  wire [1:0]  ev_wp_fault,
@@ -297,14 +295,6 @@ module host #(
 			8'h07: cfg_q = wprot;
 			8'h08: cfg_q = dbg_cfg;
 			8'h09: cfg_q = irq_cfg;
-			8'h10: cfg_q = crc_poly[7:0];
-			8'h11: cfg_q = crc_poly[15:8];
-			8'h12: cfg_q = crc_poly[23:16];
-			8'h13: cfg_q = crc_poly[31:24];
-			8'h14: cfg_q = crc_init[7:0];
-			8'h15: cfg_q = crc_init[15:8];
-			8'h16: cfg_q = crc_init[23:16];
-			8'h17: cfg_q = crc_init[31:24];
 			default: cfg_q = 8'h00;
 		endcase
 	end
@@ -378,8 +368,7 @@ module host #(
 			dm_waddr <= 11'd0; im_acc <= 32'd0;
 			cmd <= 8'd0; idx <= 6'd0; addr <= 11'd0; creg <= 8'd0; wsub <= 2'd0; tcore <= 1'b0;
 			r_pend <= 1'b0; r_buf_v <= 1'b0; r_marked <= 1'b0; r_buf <= 8'd0;
-			flags <= 8'd0; ev_coll_q <= 2'b00; ev_fault_q <= 2'b00; halted <= 2'b11; ss_base <= 10'd0; dbg_cfg <= 8'd0; wprot <= 8'hFF; ev_wp_q <= 2'b00; irq_cfg <= 8'd0; irq_f <= 2'b00; irq <= 1'b0;
-			crc_poly <= 32'h0000_A001; crc_init <= 32'd0;   // CRC-16/ARC (reflected, start 0) restart_q <= 2'b00; step_q <= 2'b00; r_word <= 32'd0;
+			flags <= 8'd0; ev_coll_q <= 2'b00; ev_fault_q <= 2'b00; halted <= 2'b11; ss_base <= 10'd0; dbg_cfg <= 8'd0; wprot <= 8'hFF; ev_wp_q <= 2'b00; irq_cfg <= 8'd0; irq_f <= 2'b00; irq <= 1'b0; restart_q <= 2'b00; step_q <= 2'b00; r_word <= 32'd0;
 			im_wr <= 1'b0; im_core <= 1'b0; im_addr <= 9'd0; im_data <= 32'd0;
 			dm_wr <= 1'b0; dm_wdata <= 8'd0;
 		end else begin
@@ -447,14 +436,6 @@ module host #(
 						8'h07: wprot <= rx_byte;
 						8'h08: dbg_cfg <= rx_byte;
 						8'h09: irq_cfg <= rx_byte;
-						8'h10: crc_poly[7:0]   <= rx_byte;
-						8'h11: crc_poly[15:8]  <= rx_byte;
-						8'h12: crc_poly[23:16] <= rx_byte;
-						8'h13: crc_poly[31:24] <= rx_byte;
-						8'h14: crc_init[7:0]   <= rx_byte;
-						8'h15: crc_init[15:8]  <= rx_byte;
-						8'h16: crc_init[23:16] <= rx_byte;
-						8'h17: crc_init[31:24] <= rx_byte;
 						default: ;
 					endcase
 				end

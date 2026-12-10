@@ -82,8 +82,6 @@ module core #(
 	output wire [7:0]  c2h_data,
 	output wire        h2c_rd,        // PULL finishes: drop the head byte
 	output wire        irq_set,       // IRQ finishes
-	input  wire [31:0] crc_poly,      // CRC unit config (host 0x10-0x17, shared by the cores)
-	input  wire [31:0] crc_init,
 	input  wire [7:0]  mbox_in_map,
 	input  wire [7:0]  mbox_out_map,
 
@@ -110,7 +108,7 @@ module core #(
 	wire        valid_e, run, resume, redirect, advance;
 	wire o_in_p, o_in_pi, o_out_p, o_out_i, o_pinown, o_in_s, o_out_s, o_rate, o_ratei;
 	wire o_wait, o_waiti, o_delay, o_load, o_store, o_send, o_recv, o_mbox, o_cstore;
-	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd, o_sermode;
+	wire o_ldi, o_mov, o_alu, o_alui, o_jmp, o_call, o_ret, o_br, o_bri, o_brbit, o_djnz, o_jmpr, o_brq, o_push, o_pull, o_fstat, o_irq, o_crc, o_crcrd, o_crccfg, o_sermode;
 	wire o_ctl, o_bform, o_wt;
 	wire [3:0] f_rd, ra_i, rb_i;
 	wire [3:0] f_ra = ir[18:15];
@@ -121,7 +119,7 @@ module core #(
 		.o_wait(o_wait), .o_waiti(o_waiti), .o_delay(o_delay), .o_load(o_load), .o_store(o_store),
 		.o_send(o_send), .o_recv(o_recv), .o_mbox(o_mbox), .o_cstore(o_cstore), .o_ldi(o_ldi),
 		.o_mov(o_mov), .o_alu(o_alu), .o_alui(o_alui), .o_jmp(o_jmp), .o_call(o_call), .o_ret(o_ret),
-		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq), .o_crc(o_crc), .o_crcrd(o_crcrd), .o_sermode(o_sermode),
+		.o_br(o_br), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .o_jmpr(o_jmpr), .o_brq(o_brq), .o_push(o_push), .o_pull(o_pull), .o_fstat(o_fstat), .o_irq(o_irq), .o_crc(o_crc), .o_crcrd(o_crcrd), .o_crccfg(o_crccfg), .o_sermode(o_sermode),
 		.o_ctl(o_ctl), .o_bform(o_bform), .o_wt(o_wt), .f_rd(f_rd), .ra_i(ra_i), .rb_i(rb_i)
 	);
 
@@ -194,7 +192,7 @@ module core #(
 
 	wire mb_stall = (o_send && mbox_send_stall) || (o_recv && mbox_recv_stall);
 	wire hf_stall = (o_push && c2h_full) || (o_pull && h2c_empty)          // host FIFOs
-	             || ((o_crc || o_crcrd) && crc_busy);                      // CRC unit still shifting
+	             || ((o_crc || o_crcrd || o_crccfg) && crc_busy);                      // CRC unit still shifting
 	wire stalled  = d_stall || w_stall || s_stall || mb_stall || hf_stall || o_load;   // a LOAD always holds once
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
@@ -268,10 +266,11 @@ module core #(
 `ifdef FLEXPIO_NO_CRC
 	assign crc_busy = 1'b0;                 // measurement build: no CRC unit
 	assign crc_val  = 32'd0;
-	wire   _unused_crc = &{crc_poly, crc_init, s_feed, s_feed_bit, s_feed_lsb, 1'b0};
+	wire   _unused_crc = &{s_feed, s_feed_bit, s_feed_lsb, o_crccfg, 1'b0};
 `else
 	crc_unit u_crc (
-		.clk(clk), .rst_n(rst_n), .restart(restart), .poly(crc_poly), .init(crc_init),
+		.clk(clk), .rst_n(rst_n), .restart(restart),
+		.cfg_we(finish && o_crccfg), .cfg_init(ir[0]), .cfg_val({ra, rb}),
 		.start(finish && o_crc), .data(ra), .n(ir[3:0]), .lsb(ir[4]), .clr(finish && o_crcrd && ir[1]),
 		.feed(s_feed), .feed_bit(s_feed_bit), .feed_lsb(s_feed_lsb), .busy(crc_busy), .crc(crc_val)
 	);
