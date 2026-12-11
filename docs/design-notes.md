@@ -247,6 +247,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-09, Claude: registered the host's PEEK register index (`dbg_reg` in `host.v`), which was decoded from the arriving SPI byte and reached the cores' finish logic through the shared Rd read port (the worst path after the early Ra/Rb read, -0.03 ns); all 35 cocotb tests pass.
   - 2026-12-09, Claude: moved the early Ra/Rb read's bypass of the current write to after the flops (`regfile.v`: the flops read the array and the pending write; the pending write is applied after them), so the late write enable/data reach no read flop (run 6aa5c8e was -1.03 ns through that bypass); all 35 cocotb tests pass.
   - 2026-12-09, Claude (on the building session's suggestion): registered the collision and pin-fault events before the sticky flags in `host.v` (worst path of run 151849b, +2.20 ns); all 35 cocotb tests pass.
+  - 2026-12-11, Claude: timing pre-decode in `regfile.v`/`core.v` (Ra/Rb flops keep their register unless the instruction register advances; the ALUI immediate select is decoded from the fetched instruction into a flop).
 
 ## Program loader (protocol decided 2026-12-01)
 
