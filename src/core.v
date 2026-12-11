@@ -140,7 +140,7 @@ module core #(
 	wire [3:0]  ra_in   = n_ra_b ? instr[20:17] : instr[18:15];
 	wire [3:0]  rb_in   = n_bform ? instr[16:13] : instr[14:11];
 	regfile u_rf (
-		.clk(clk), .rst_n(rst_n), .ra_n(advance ? ra_in : ra_i), .rb_n(advance ? rb_in : rb_i), .rc_i(use_rc ? f_rd : dbg_reg),
+		.clk(clk), .rst_n(rst_n), .adv(advance), .ra_in(ra_in), .rb_in(rb_in), .rc_i(use_rc ? f_rd : dbg_reg),
 		.ra(ra), .rb(rb), .rc(rc), .wr_en(wr_en), .wr_a(wr_a), .wr_d(wr_d)
 	);
 	always @(posedge clk or negedge rst_n)
@@ -151,7 +151,14 @@ module core #(
 	// ------------------------------------------------------------------ ALU and branch decision
 	wire [15:0] alu_y, dec;
 	wire        alu_wr, cond;
-	alu u_alu (.op(ir[3:0]), .a(ra), .b(o_alui ? {{5{ir[14]}}, ir[14:4]} : rb), .y(alu_y), .wr(alu_wr));
+	// The immediate select is decoded from the fetched instruction into a flop (timing, 2026-12-11):
+	// the opcode decode was in front of the ALU's B input on the slowest path. Same as o_alui, since
+	// ir loads only on advance and resets to 0.
+	reg alui_q;
+	always @(posedge clk or negedge rst_n)
+		if (!rst_n)       alui_q <= 1'b0;
+		else if (advance) alui_q <= instr[31:26] == OP_ALUI;
+	alu u_alu (.op(ir[3:0]), .a(ra), .b(alui_q ? {{5{ir[14]}}, ir[14:4]} : rb), .y(alu_y), .wr(alu_wr));
 	branch_unit u_br (.ir(ir), .o_bri(o_bri), .o_brbit(o_brbit), .o_djnz(o_djnz), .ra(ra), .rb(rb),
 		.cond(cond), .dec(dec));
 	// BRQ: the queue states are all registered (mailbox counts; the host FIFOs once they exist)
