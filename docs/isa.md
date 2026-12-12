@@ -1,6 +1,6 @@
 # FlexPIO v3 instruction set reference
 
-> **Status:** this describes FlexPIO v3 as built: the RTL in [`src/`](../src/), taped out from branch `v3-main`. The v2 reference is on the `dual-core` branch (tag `v2-dual-core`). Every instruction listed here exists in the hardware and the assembler.
+> **Status:** this describes FlexPIO v3 as built: the RTL in [`src/`](../src/), taped out from branch `main`. The v2 reference is on the `dual-core` branch (tag `v2-dual-core`). Every instruction listed here exists in the hardware and the assembler.
 
 This is the reference for programs that run on a FlexPIO core: the machine model, every instruction with its encoding and timing, and the assembler syntax. The opcode values come from [`src/flexpio_isa.vh`](../src/flexpio_isa.vh), the single source of truth in the RTL; the assembler is [`test/assembling/assembler.py`](../test/assembling/assembler.py).
 
