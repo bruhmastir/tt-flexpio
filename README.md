@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs short programs that drive and sample its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C, USB or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> **Status (2026-12-12): v3 is built.** The tapeout candidate is branch `v3-main`: every v3 feature below, routed at 60 MHz with setup slack +2.35 ns at the slow corner and hold slack +0.10 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and all 44 cocotb tests passing on the RTL and on the gate-level netlist. The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
+> **Status (2026-12-12): v3 is built.** The tapeout branch is `main`: every v3 feature below, routed at 60 MHz with setup slack +1.68 ns at the slow corner and hold slack +0.07 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and the cocotb tests passing on the RTL (55) and on the gate-level netlist (54; the 55th was added after the last build and changes no RTL). The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
 
 ## Why v3
 
@@ -126,18 +126,18 @@ make GATES=yes       # cocotb tests on the gate-level netlist (needs the netlist
 
 The GitHub Actions `gds` workflow builds the chip on every push.
 
-v3 tapeout candidate (`v3-main`), 60 MHz, slow corner 1.08 V / 125 °C for setup and fast corner for hold:
+v3 as built on `main` (GDS run 48969841504, commit `d0255ce`), 60 MHz, slow corner 1.08 V / 125 °C for setup and fast corner for hold:
 
 | | Value |
 |---|---|
-| Worst setup / hold slack | +2.35 ns / +0.10 ns, no violations at any corner |
-| Utilisation | 67.5 % with the three SRAM macros, 47.8 % standard cells |
-| Standard cells | 25,028 (2,300 flip-flops) |
-| Power | 10.5 mW (typical) |
+| Worst setup / hold slack | +1.68 ns / +0.07 ns, no violations at any corner |
+| Utilisation | 67.7 % with the three SRAM macros, 48.0 % standard cells |
+| Standard cells | 25,396 (2,304 flip-flops) |
+| Power | 10.6 mW (typical) |
 | DRC / LVS / precheck | clean / match / pass |
-| Open warnings | 19 max slew (SRAM inputs), 67 max capacitance (SRAM outputs), 162 max fanout (clock-tree leaf buffers), 2 antenna nets (instruction-memory pins); explained in the write-up |
+| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 54 max capacitance (SRAM outputs), 163 max fanout (clock-tree buffers), 5 antenna nets (instruction-memory pins); explained in the write-up |
 
-Routing needed three flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.10, clock nets on Metal3/Metal4 only, and a 25 µm halo around the SRAM macros. `docs/design-notes.md` has every run.
+Routing needed three flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.15, clock nets on Metal3/Metal4 only, and a 25 µm halo around the SRAM macros. `docs/design-notes.md` has every run.
 
 History up to v2, all at 60 MHz, slack at the slow corner (1.08 V, 125 °C):
 

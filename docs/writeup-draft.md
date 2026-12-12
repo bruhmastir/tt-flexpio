@@ -136,27 +136,27 @@ The cocotb tests run on the routed netlist (with the SRAM's behavioural model) i
 
 | | v3 (tapeout candidate) | v2 (`2953161`) |
 |---|---|---|
-| Area | 8x4 tiles, 67.5 % utilisation with the macros, 47.8 % standard cells | 8x4 tiles, 17.3 % |
+| Area | 8x4 tiles, 67.7 % utilisation with the macros, 48.0 % standard cells | 8x4 tiles, 17.3 % |
 | Memory | three IHP dual-port SRAM macros: 512 x 32 per core, 1024 x 16 shared data memory | one 512 x 16 |
-| Standard cells | 25,028 (2,300 flip-flops) | 8,477 |
+| Standard cells | 25,396 (2,304 flip-flops) | 8,477 |
 | Clock | 60 MHz (16.7 ns) | 60 MHz |
-| Worst setup slack (slow corner, 1.08 V, 125 °C) | +2.35 ns | +4.47 ns |
-| Worst hold slack (fast corner) | +0.10 ns | +0.06 ns |
-| Power | 10.5 mW | 6.4 mW |
+| Worst setup slack (slow corner, 1.08 V, 125 °C) | +1.68 ns | +4.47 ns |
+| Worst hold slack (fast corner) | +0.07 ns | +0.06 ns |
+| Power | 10.6 mW | 6.4 mW |
 | DRC / LVS / precheck | clean / match / pass | clean / match / pass |
-| Open warnings | 19 max slew, 67 max capacitance, 162 max fanout, 2 antenna nets | |
+| Open warnings | 32 max slew, 54 max capacitance, 163 max fanout, 5 antenna nets | |
 
 The open warnings are reported, not hidden:
-- **Max slew (19):** all on SRAM macro inputs: 14 on the data memory (data, byte mask, address and write enable; its pins sit on its top edge, far from the cores) and 5 on the instruction memories. Worst 1.12 ns against the macro's 0.595 ns limit. Every path still meets setup and hold at all three corners.
-- **Max capacitance (67):** all on SRAM macro outputs (15 on the data memory, 51 on the instruction memories at the slow corner). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
-- **Max fanout (162):** all are clock-tree leaf buffers driving 16-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
-- **Antenna (2 nets):** two Metal3 nets into instruction-memory pins (`A_ADDR[5]` of core 1's memory, ratio 1.63; `B_WEN` of core 0's, ratio 1.14) after diode insertion. The Tiny Tapeout precheck passes.
+- **Max slew (32):** 24 on SRAM macro inputs: 15 on the data memory (its pins sit on its top edge, far from the cores) and 9 on the instruction memories, worst 1.68 ns against the macro's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. Every path still meets setup and hold at all three corners, with the slews included.
+- **Max capacitance (54):** all on SRAM macro outputs (3 on the data memory, 51 on the instruction memories at the slow corner). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
+- **Max fanout (163):** all are clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
+- **Antenna (5 nets):** five Metal3 nets into instruction-memory pins after diode insertion (core 1's memory: `A_ADDR[1]` ratio 1.84, `A_ADDR[4]` 1.62, `B_WEN` 1.45; core 0's: `B_DIN[29]` 1.74, `B_ADDR[2]` 1.24). The Tiny Tapeout precheck passes.
 
 Routing all of v3 took three flow settings, each commented and reversible in `src/config.json`:
-- The global router keeps a reserve on every layer (default 30 %). With every v3 feature, global routing overflowed 2,412 times at 30 %, 9 at 15 % and 0 at 10 %, and most of the overflow was short nets above the data memory being forced across the macro. The candidate uses 10 %. Detailed routing still uses the real tracks, and DRC is clean.
+- The global router keeps a reserve on every layer (default 30 %). With every v3 feature, global routing overflowed 2,412 times at 30 %, 9 at 15 % and 0 at 10 %, and most of the overflow was short nets above the data memory being forced across the macro. The tapeout build uses 15 %. Detailed routing still uses the real tracks, and DRC is clean.
 - Clock nets on Metal3/Metal4 only: the main clock route had been running along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
 - A 25 µm halo around the SRAM macros, which keeps cells away from the macros' pin edges.
-- A small RTL change bought the last margin: pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction (about one flop and 32 multiplexers per core) moved setup slack from +1.50 to +2.35 ns.
+- A trial RTL change, pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction (about one flop and 32 multiplexers per core), moved setup slack from +1.50 to +2.35 ns (run 48835312982). It needed the 10 % reserve, and with the later RTL fixes its single-threaded detailed routing ran past GitHub's 6 h job limit three times, so the tapeout build leaves it out (+1.68 ns).
 
 The timing story is worth telling.
 - The first run met timing at 50 MHz but showed that paths ending at output pins would fail at 60 MHz (TT assumes 4 ns of external delay). Registering the outputs fixed that.
