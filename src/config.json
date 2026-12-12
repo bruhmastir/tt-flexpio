@@ -114,7 +114,7 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "//magic_drc": "Magic cannot check the SRAM bit cells; KLayout DRC and the TT precheck check the final GDS.",
   "RUN_MAGIC_DRC": 0,
-  "//halo": "15 um (was 2, 2026-12-07): keeps cells back from the macros' pin edges, where Metal3 overflowed most.",
+  "//halo": "25 um (2 until 2026-12-07, 15 until 2026-12-10; 25 on the full v3 build, trial v3-fix-halo): keeps cells back from the macros' pin edges, where Metal3 overflowed most. Revert by setting 15.",
     "//obstructions": "No cells (2026-12-08, v3-2k) in the gap between the stacked instruction memories, right of its left 100 um: with logic there (run 48017195090: 5,585 overflows) its traffic to the middle squeezes along the gap, as the 1 KB window did (3,650 -> 39 with the keep-out).",
   "FP_OBSTRUCTIONS": [[1124.0, 225.0, 1721.28, 482.0]],
   "FP_MACRO_HORIZONTAL_HALO": 25,

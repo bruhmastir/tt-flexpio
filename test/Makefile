@@ -58,7 +58,7 @@ VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
 
 endif
 
-# Data memory size for the RTL tests: make DM_AW=11 runs them with the 2 KB data memory
+# Data memory size for the RTL tests: 2 KB by default (project.v); make DM_AW=10 runs them with 1 KB
 ifdef DM_AW
 COMPILE_ARGS    += -DDM_AW=$(DM_AW)
 endif

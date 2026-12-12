@@ -1,4 +1,4 @@
-# Branches (2026-12-10)
+# Branches (2026-12-12)
 
 What each branch on GitHub is for, and which ones are no longer needed. Nothing has been deleted;
 the "not needed" list is for the user to delete when convenient. Tags (`v1-single-core`,
@@ -6,32 +6,48 @@ the "not needed" list is for the user to delete when convenient. Tags (`v1-singl
 
 ## Keep
 
-| Branch | Tip | Why |
+| Branch | Why |
+|---|---|
+| `main` | The default branch, still at the template's first commit (`fff049f`). The submission is made from it once `v3-main` is signed off. |
+| `v3-main` | **The tapeout candidate.** Always moved (fast-forward or merge, never force-pushed) to the latest build that passes GDS, precheck, the gate-level test and the RTL tests. |
+| `v3-final-pd` | The current candidate build: every v3 feature plus the timing pre-decode, global-route reserve 0.10, clock nets on Metal3/Metal4, macro halo 25. Run 48835312982 (same design, trial workflow): setup +2.35 ns, hold +0.103 ns, DRC/LVS clean, precheck and gate-level test pass. |
+| `v3-final` | The previous candidate (without the pre-decode, reserve 0.15): setup +1.50 ns, hold +0.104 ns, everything passing (run 48835303890). Fallback if a problem turns up in `v3-final-pd`. |
+| `v3-polish` | Docs, demos and tests on top of the candidate (no RTL change); merged into the candidate in batches. |
+| `v3-feat` | The development branch the v3 features were built on. Its `src/config.json` lacks the routing settings above, so it does not route by itself. |
+| `v3-2k` | Older fallback: 2 KB data memory with the first timing fixes only (fewer features). Full GDS pass: setup +1.83 ns, hold +0.045 ns. |
+| `v3-opread` | Older fallback with fewer features: `4db3bdc` passed everything (setup +2.35 ns, slew 2, cap 25). |
+
+## Routing trials (2026-12-10 to 2026-12-11): not needed
+
+These were the experiments that got the full v3 build to route; the results are in `docs/design-notes.md` and the chosen settings are in `v3-final-pd`. Trial branches carry a modified `gds.yaml` (a step timeout and an always-upload of the partial run), which must not reach `v3-main`.
+
+| Branch | What it tried | Result |
 |---|---|---|
-| `main` | `fff049f` | The default branch. |
-| `v3` | `9955a48` | Fallback: the 1 KB data-memory build that routed (39 global-route overflows, GDS passed; before the timing fixes, so it fails setup at the slow corner). |
-| `v3-2k` | `31965c6` | Fallback: 2 KB data memory, stacked-memory floorplan, the first timing fixes, density 55. Full GDS pass: setup +1.83 ns, hold +0.045 ns, DRC/LVS clean. |
-| `v3-opread` | `c343409` | Best timing: `4db3bdc` on this branch passed everything (setup +2.35 ns, hold +0.045 ns, slew 2, cap 25). The tip adds registered event flags (setup -0.01 ns on one path, hold +0.016). The base of the next timing work. |
-| `v3-feat` | `6a2abb6` | Active: the rest of v3 (READ_IMEM, STEP, DBG, JMPR/BRQ, write protection, host FIFOs + IRQ, CRC unit, serial line coding and chaining). Does not route yet (about 5,200 global-route overflows); being trimmed. |
-| `v3-feat-t` | `675936f` | Unmerged timing fix from the timing session (hold the early Ra/Rb flops while the instruction stays), on top of `v3-feat`. Its run timed out on `v3-feat`'s congestion, so it is unverified, not failed; merge once `v3-feat` routes. |
+| `v3-feat-full` | full build, default reserve 0.3 | 1,554 routing violations at the 6 h limit |
+| `v3-meas-adj20`, `-adj15`, `-adj10` | global-route reserve 0.20 / 0.15 / 0.10, stopped at global routing | 276 / 9 / 0 overflows |
+| `v3-meas-adj10-drt`, `-adj15-drt`, `-adj15-drt8` | the same with detailed routing capped | reports for the violations; drt8 left 233 |
+| `v3-feat-adj15`, `v3-feat-adj15-t` | reserve 0.15, without and with `v3-feat-t` | 6 / ~550 violations at the time limit |
+| `v3-fix-pad`, `-pad20`, `-halo`, `-padhalo` | cell padding and macro halo combinations | timed out with 4-14 violations (cell padding turned out to be ignored by the flow) |
+| `v3-fix-clk` | `v3-fix-halo` plus clock nets on Metal3/Metal4 | routed: the base of `v3-final` |
+| `v3-fix-clkall` | the same from `v3-fix-padhalo` | identical result to `v3-fix-clk` |
+| `v3-fix-clk-rep` | `v3-fix-clk` plus 30 % repair margins | routed, setup +1.33 ns; slew/cap not fixed, rejected |
+| `v3-feat-pd` | the timing pre-decode RTL | merged into `v3-final-pd` |
+| `v3-fix-clk-pd`, `v3-fix-clk-pd-rep` | pre-decode at reserve 0.15, without and with repair margins | timed out (545 / 248 violations) |
+| `v3-fix-clk-pd-a10` | pre-decode at reserve 0.10 | routed: the base of `v3-final-pd` |
 
-## Temporary (delete once the feature-cost measurements are read)
+## Feature-cost measurements (2026-12-10): not needed
 
-| Branch | Tip | Why |
-|---|---|---|
-| `v3-feat-diag` | `d85ee57` | `v3-feat` set to stop at global routing (and density 50), to read the congestion report in 20 minutes instead of a 6 h run. |
-| `v3-meas-chain`, `v3-meas-linecode`, `v3-meas-crc`, `v3-meas-fifo`, `v3-meas-all` | | `v3-feat-diag` with one feature compiled out (or all four), to measure each feature's routing cost. |
+`v3-feat-diag` (stops at global routing) and its variants with features compiled out or other settings, used to find what made v3 hard to route: `v3-meas-chain`, `-linecode`, `-crc`, `-fifo`, `-all`, `-crcfifo`, `-keepcrc`, `-keepfifo`, `-keepcrcfifo`, `-area2`, `-area3`, `-regions`, `-regions-b`, `-regions-c`.
 
-## Not needed
+## Older branches: not needed
 
-| Branch | Tip | Why |
-|---|---|---|
-| `v3-timing` | `f9e6c50` | The first timing fixes. Fully contained in `v3-2k` (which fast-forwarded to this commit) and in `v3-opread`. |
-| `v3-opread-ev` | `34dc1ed` | `v3-opread`'s `151849b` plus registered event flags, without the wire buffering. Its run failed hold (-2.5 ps). Contained in `v3-feat`, and `v3-opread`'s tip has the same change with the buffering. |
-| `v3-congest` | `cdc4dc9` | One-off 1 KB trial with global-route congestion allowed; run cancelled. Superseded by `v3` (`9955a48` allows congestion and routed). |
-| `v3-dm2k` | `b5dc80e` | The first 2 KB trial (data memory top middle); run cancelled, never routed. Superseded by `v3-2k`. |
-| `v3-step0` | `295a1d5` | v3 step 0: three-macro floorplan and timing test design; run cancelled. Superseded by `v3`. |
-| `dual-core` | `3c961ce` | The v2 development branch (its last commit is the v3 spec doc; the last GDS run on it failed). Contained in `v3`; the v2 design is kept by the tag `v2-dual-core`. |
-| `dual-core-dec2` | `9e09476` | v2 decoder variant B (passed); merged into `dual-core`. |
-| `dual-core-addr7` | `fdb1f11` | v2 fallback test with 128-word flop memory; its run failed, never merged, and v2 routed without it. |
-| `cmos5l` | `5992dd8` | v2-era branch (datasheet and README docs); contained in `dual-core` and everything after it. |
+| Branch | Why |
+|---|---|
+| `v3-feat-t` | Early version of the Ra/Rb hold fix; superseded by the pre-decode in `v3-feat-pd`. |
+| `v3` | 1 KB data-memory build that routed but failed setup; superseded by `v3-2k`. |
+| `v3-timing` | First timing fixes; contained in `v3-2k` and `v3-opread`. |
+| `v3-opread-ev` | Registered event flags without the wire buffering (failed hold by 2.5 ps); `v3-opread` has the fixed version. |
+| `v3-congest`, `v3-dm2k`, `v3-step0` | Early v3 floorplan trials, superseded by `v3` and `v3-2k`. |
+| `dual-core` | The v2 development branch; the v2 design is kept by the tag `v2-dual-core`. |
+| `dual-core-dec2`, `dual-core-addr7` | v2 variants: one merged into `dual-core`, one never needed. |
+| `cmos5l` | v2-era docs branch, contained in `dual-core`. |
