@@ -71,7 +71,7 @@ module tt_um_bruhmastir_flexpio #(
 	wire        irq;
 	genvar c;
 	generate for (c = 0; c < NUM_CORES; c = c + 1) begin : g_core
-		core #(.CORE_ID(c)) u_core (
+		core #(.CORE_ID(c), .NUM_CORES(NUM_CORES)) u_core (
 			.clk(clk), .rst_n(rst_n), .halted(halted[c]), .restart(restart[c]), .step(step[c]),
 			.fetch_addr(fetch_addr[c*9 +: 9]), .instr(instr[c*32 +: 32]),
 			.cs_we(cs_we[c]), .cs_core(cs_core[c*3 +: 3]), .cs_addr(cs_addr[c*9 +: 9]), .cs_data(cs_data[c*32 +: 32]),
