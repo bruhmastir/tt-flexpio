@@ -1,0 +1,35 @@
+[tasks]
+core0
+core1
+cover
+
+[options]
+core0: mode bmc
+core1: mode bmc
+cover: mode cover
+core0: depth 20
+core1: depth 20
+cover: depth 16
+
+[engines]
+core0: abc bmc3
+core1: abc bmc3
+cover: smtbmc z3
+
+[script]
+read -formal -DSYNTHESIS -I. alu.v instruction_decoder.v jump_unit.v program_counter.v regfile_stub.v serial_stub.v stall_unit.v pio_core.v
+read -formal -I. core_fv.sv
+core1: chparam -set START_PAGE 1 core_fv
+prep -top core_fv
+
+[files]
+../src/flexpio_isa.vh
+../src/alu.v
+../src/instruction_decoder.v
+../src/jump_unit.v
+../src/program_counter.v
+regfile_stub.v
+serial_stub.v
+../src/stall_unit.v
+../src/pio_core.v
+core_fv.sv

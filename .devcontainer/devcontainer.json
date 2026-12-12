@@ -17,14 +17,7 @@
       "extensions": ["mshr-h.veriloghdl", "surfer-project.surfer"]
     }
   },
-  "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {
-      "moby": true,
-      "azureDnsAutoDetection": true,
-      "version": "latest",
-      "dockerDashComposeVersion": "none"
-    }
-  },
+  "//": "docker-in-docker removed 2026-12-02: the host has only 2 GB RAM, and local hardening is not used (GitHub Actions builds the GDS).",
   "postCreateCommand": "echo 'source /ttsetup/venv/bin/activate' >> ~/.bashrc",
   "postStartCommand": "/ttsetup/copy_tt_support_tools.sh"
 }

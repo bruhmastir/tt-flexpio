@@ -1,0 +1,28 @@
+[tasks]
+sram
+flops
+cover_sram
+
+[options]
+sram: mode bmc
+flops: mode bmc
+cover_sram: mode cover
+depth 12
+
+[engines]
+smtbmc z3
+
+[script]
+sram: read -formal -DSYNTHESIS sram_stub.v
+cover_sram: read -formal -DSYNTHESIS sram_stub.v
+read -formal -DSYNTHESIS instruction_memory.v imem.v imem_fv.sv
+sram: chparam -set USE_SRAM 1 imem_fv
+cover_sram: chparam -set USE_SRAM 1 imem_fv
+flops: chparam -set USE_SRAM 0 imem_fv
+prep -top imem_fv
+
+[files]
+sram_stub.v
+../src/instruction_memory.v
+../src/imem.v
+imem_fv.sv
