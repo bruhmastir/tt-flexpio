@@ -1,0 +1,24 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode bmc
+prove: depth 12
+cover: mode cover
+cover: depth 6
+
+[engines]
+prove: abc bmc3
+cover: smtbmc z3
+
+[script]
+read -formal -DSYNTHESIS sram32_stub.v
+read -formal tie.v imem.v imem_fv.sv
+prep -top imem_fv
+
+[files]
+../src/imem.v
+../src/tie.v
+sram32_stub.v
+imem_fv.sv

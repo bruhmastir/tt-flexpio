@@ -24,7 +24,7 @@ module tb ();
   wire [7:0] uio_oe;
 
   // Replace tt_um_example with your module name:
-  tt_um_bruhmastir_flexpio user_project (
+  tt_um_bruhmastir_flexpio flexpio (
       .ui_in  (ui_in),    // Dedicated inputs
       .uo_out (uo_out),   // Dedicated outputs
       .uio_in (uio_in),   // IOs: Input path
@@ -34,5 +34,9 @@ module tb ();
       .clk    (clk),      // clock
       .rst_n  (rst_n)     // not reset
   );
+
+`ifdef DM_AW
+  defparam flexpio.DM_AW = `DM_AW;   // make DM_AW=11: 2 KB data memory
+`endif
 
 endmodule
