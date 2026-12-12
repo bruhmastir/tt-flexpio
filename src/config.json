@@ -128,6 +128,8 @@
   "GRT_ADJUSTMENT": 0.15,
   "//clock_layers": "2026-12-11: clock nets on Metal3 and Metal4 only. Run 48714651660 left most of its detailed-routing violations on the main clock route along Metal2 (x 435 um, y 416-573 um), the busiest layer, while Metal4 was 23 % used. Revert by deleting this key.",
   "RT_CLOCK_MIN_LAYER": "Metal3",
+  "//openroad_threads": "2026-12-12: OpenROAD on 4 threads (the GitHub runner has 4 vCPUs). Unset, LibreLane passed None and every OpenROAD step ran on one thread (ORD-0032); detailed routing took 3 h 16 min of a 4 h 26 min build (run 48969841504). With 4 threads (run 48981671752) each routing pass took about 1.4x less time (first pass 22 min instead of 32 min). Revert by deleting this key.",
+  "OPENROAD_THREADS": 4,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
