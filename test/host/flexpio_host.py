@@ -27,7 +27,7 @@ SELFTEST = [0x80081234, 0x80100F0F, 0x88189000, 0x88209004, 0x8C288016, 0x883080
 SELFTEST_REGS = {1: 0x1234, 2: 0x0F0F, 3: 0x2143, 4: 0x1D3B, 5: 0x091A, 6: 0x3412, 7: 0x0012, 8: 0, 9: 0x000F}
 SELFTEST_PARK = 13
 
-# Every example program (check_all loads each one and reads nothing back: READ_IMEM is deferred)
+# Every example program (check_all loads each one; tools/board/bringup.py checks the memories with READ_IMEM)
 ALL_HEX = ["test_program", "uart_echo", "uart_tx_host", "uart_full_duplex_rx", "uart_full_duplex_tx",
            "uart_upper_tx", "spi_4wire", "spi_read", "spi_modes", "i2c_rw", "ps2_rx", "swd_read",
            "usb_ls_tx", "usb_ls_packet", "ws2812", "onewire_rom", "ds18b20_temp", "nec_ir", "selftest"]
@@ -143,6 +143,34 @@ class FlexPIO:
 
     def read_dmem(self, addr, n):
         return self.xfer([0x13, addr >> 8, addr & 0xFF], n, marker=True)[1]
+
+    def read_imem(self, core, addr, n):
+        """READ_IMEM: n instruction words of one core from addr (works while the core runs)."""
+        b = self.xfer([0x03, core, addr >> 8, addr & 0xFF], 4 * n, marker=True)[1]
+        return [(b[4 * i] << 24) | (b[4 * i + 1] << 16) | (b[4 * i + 2] << 8) | b[4 * i + 3] for i in range(n)]
+
+    def step(self, mask=1):
+        """STEP: each halted core in mask runs one instruction."""
+        self.xfer([0x33, mask])
+
+    def push(self, core, data):
+        """PUSH: bytes into the core's host-to-core FIFO (8 deep; a byte that finds it full is
+        dropped and sets HOST_OVERRUN, flag bit 7)."""
+        self.xfer([0x40, core] + list(data))
+
+    def pop(self, core, n=8):
+        """POP: up to n bytes from the core's core-to-host FIFO (never waits)."""
+        _, b = self.xfer([0x41, core, n], 1 + n)
+        return b[1:1 + b[0]]
+
+    def status4(self):
+        """STATUS: [halted mask, IRQ flags (cleared by this read), FIFO levels {core 1, core 0},
+        sticky flags]."""
+        return self.xfer([0x60], 4)[1]
+
+    def irq(self):
+        """The IRQ pin: uo[7] while CS_N is high (config 0x09 picks the sources)."""
+        return self.b.uo() >> 7
 
     def write_cfg(self, reg, data):
         self.xfer([0x22, reg] + list(data))
