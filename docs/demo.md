@@ -1,6 +1,6 @@
 # Running the demos on the Tiny Tapeout demo board
 
-> **v3 target design, not built yet.** The host script is ported to the v3 host port in build steps 4-6 (see `design-notes.md`). This page describes how it will work; the v2 version, with the pin loader, is on the `dual-core` branch.
+> **v3.** This page describes running the demos on the built chip with the v3 host port. The v2 version, with the pin loader, is on the `dual-core` branch.
 
 The demo board's RP2350 is the whole host. It talks to FlexPIO's **host port**, an SPI target on `ui[7]` (CS_N), `ui[6]` (SCK), `ui[5]` (SDI) and `uo[7]` (SDO). [`test/host/flexpio_host.py`](../test/host/flexpio_host.py) does this in MicroPython with the same commands the cocotb tests use (`test/common`).
 

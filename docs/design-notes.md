@@ -248,6 +248,8 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-09, Claude: moved the early Ra/Rb read's bypass of the current write to after the flops (`regfile.v`: the flops read the array and the pending write; the pending write is applied after them), so the late write enable/data reach no read flop (run 6aa5c8e was -1.03 ns through that bypass); all 35 cocotb tests pass.
   - 2026-12-09, Claude (on the building session's suggestion): registered the collision and pin-fault events before the sticky flags in `host.v` (worst path of run 151849b, +2.20 ns); all 35 cocotb tests pass.
   - 2026-12-11, Claude: timing pre-decode in `regfile.v`/`core.v` (Ra/Rb flops keep their register unless the instruction register advances; the ALUI immediate select is decoded from the fetched instruction into a flop).
+  - 2026-12-10 to 2026-12-12, Claude (user: make it route and pass timing without dropping features, documented and reversible): routing trials on separate branches (`docs/branches.md`); chose global-route reserve 0.10, clock nets on Metal3/Metal4 and a 25 µm macro halo (`src/config.json`, each commented with how to revert); candidate `v3-final-pd` with setup +2.35 ns.
+  - 2026-12-12, Claude (user: work through the judge's review): rewrote `docs/isa.md` and `docs/info.md` against the RTL, updated README, `branches.md`, the write-up's physical section (open slew/cap/fanout/antenna warnings from the sign-off reports), `info.yaml`'s description; the RTL tests now default to the 2 KB data memory the chip has.
 
 ## Program loader (protocol decided 2026-12-01)
 
@@ -781,7 +783,7 @@ Each step ends with the full existing suite passing (cocotb + Verilog benches), 
 
 ## v3: 32-bit ISA, host port, separate data memory (spec, 2026-12-07)
 
-First draft written by Claude on 2026-12-07 from a judge-style review of v2 against the challenge rules. Updated the same day with the user's decisions from a review in the FlexPIO session. All items were confirmed by the user on 2026-12-07. Nothing here is built yet.
+First draft written by Claude on 2026-12-07 from a judge-style review of v2 against the challenge rules. Updated the same day with the user's decisions from a review in the FlexPIO session. All items were confirmed by the user on 2026-12-07. **As built (2026-12-12):** this section is the original spec and is kept as history; the hardware differs in places (2 KB data memory with 512-byte write-protect quarters, read-during-write moved to the writing port instead of write buffers, CRC configured per core by `CRCCFG` instead of config 0x10-0x17, Manchester receive by mid-bit sampling plus `RESYNC`, the serial FIFO flag not built). The as-built references are `docs/isa.md` and `docs/info.md`.
 
 **Why v3.** In v2:
 - programs could only use 8 of the 24 pins;

@@ -35,7 +35,7 @@ Syntax (case-insensitive, ';' starts a comment, commas optional, '#' before an i
     WAIT   G, #pat, #mask [, Rt]
     WAIT   Rpat, Rmask [, Rt]            v2 form (G = UIO)
     DELAY  N                             N cycles (1..65536); DELAY 0 emits nothing
-    LOAD[.W]  Rd, [base + Ra][+]         Rd = byte (zero-extended) / word at (base + Ra) mod 1024;
+    LOAD[.W]  Rd, [base + Ra][+]         Rd = byte (zero-extended) / word at (base + Ra[10:0]) mod 2048;
     STORE[.W] Rs, [base + Ra][+]         + adds 1 (byte) or 2 (word) to Ra. Also [Ra], [base], [Ra]+
     CSTORE core, Raddr, Rhi, Rlo         instruction word Raddr of core = {Rhi, Rlo}
     SEND n, Rs      RECV Rd, n      MBOX Rd, IN | OUT
