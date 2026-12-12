@@ -19,7 +19,12 @@
 // CRCRD Rd, L|H[, CLR]: Rd = 16 bits of the register; CLR puts it back to init.
 //
 // Timing: one bit per clock in the background (16 clocks at most per CRC); the core waits only
-// when it issues CRC or CRCRD while a CRC is still shifting (busy, a flop).
+// when it issues CRC, CRCRD or CRCCFG while the unit is busy (flops: a CRC still shifting, or a
+// serial bit waiting).
+// Serial feed (2026-12-12): each fed bit is held for one clock (pend) and goes in the next clock,
+// ahead of a CRC instruction's shifting, which waits that clock. Bits go in in the order they
+// arrive, and none is lost when the program's CRC and the serial feed overlap (until then a fed
+// bit was dropped while a CRC instruction shifted, or in a CRCCFG/CRCRD CLR clock).
 `default_nettype none
 
 module crc_unit (
@@ -44,11 +49,13 @@ module crc_unit (
 	reg  [15:0] sr;                // data bits still to go in, next one at bit 15 (MSB) or bit 0 (LSB)
 	reg  [4:0]  left;
 	reg         s_lsb;
-	assign busy = left != 5'd0;
+	reg         pend, pbit, plsb;  // a serial bit to put in this clock
+	wire        shifting = left != 5'd0;
+	assign busy = shifting || pend;
 
-	wire refl   = busy ? s_lsb : feed_lsb;
-	wire in_bit = busy ? (s_lsb ? sr[0] : sr[15]) : feed_bit;
-	wire step   = busy || feed;
+	wire refl   = pend ? plsb : s_lsb;
+	wire in_bit = pend ? pbit : (s_lsb ? sr[0] : sr[15]);
+	wire step   = busy;
 	wire fb     = (refl ? crc[0] : crc[31]) ^ in_bit;
 	wire [31:0] nxt = refl ? ((crc >> 1) ^ (fb ? poly : 32'd0))
 	                       : ((crc << 1) ^ (fb ? poly : 32'd0));
@@ -58,20 +65,27 @@ module crc_unit (
 		if (!rst_n) begin
 			crc <= 32'd0; sr <= 16'd0; left <= 5'd0; s_lsb <= 1'b0;
 			poly <= 32'h0000_A001; init <= 32'd0;
-		end else if (cfg_we) begin
-			if (cfg_init) init <= cfg_val; else poly <= cfg_val;
-		end else if (restart || clr) begin
-			crc <= init; left <= 5'd0;
+			pend <= 1'b0; pbit <= 1'b0; plsb <= 1'b0;
 		end else begin
-			if (step) crc <= nxt;
-			if (start) begin
-				// MSB-first: bit n-1 goes in first, so put it at bit 15
-				sr    <= lsb ? data : (data << (5'd16 - nn));
-				left  <= nn;
-				s_lsb <= lsb;
-			end else if (busy) begin
-				sr   <= s_lsb ? (sr >> 1) : (sr << 1);
-				left <= left - 5'd1;
+			pend <= feed && !restart;   // a bit fed in a CLR clock goes in after the clear
+			pbit <= feed_bit;
+			plsb <= feed_lsb;
+			if (cfg_we) begin
+				// (the core waits while busy, so nothing is shifting or pending here)
+				if (cfg_init) init <= cfg_val; else poly <= cfg_val;
+			end else if (restart || clr) begin
+				crc <= init; left <= 5'd0;
+			end else begin
+				if (step) crc <= nxt;
+				if (start) begin
+					// MSB-first: bit n-1 goes in first, so put it at bit 15
+					sr    <= lsb ? data : (data << (5'd16 - nn));
+					left  <= nn;
+					s_lsb <= lsb;
+				end else if (shifting && !pend) begin
+					sr   <= s_lsb ? (sr >> 1) : (sr << 1);
+					left <= left - 5'd1;
+				end
 			end
 		end
 	end
