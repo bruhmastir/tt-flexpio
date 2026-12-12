@@ -167,11 +167,11 @@ The timing story is worth telling.
 
 ## 6. Limits and future work
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
-- USB is transmit only.
+- USB: low-speed only (1.5 Mbit/s); full speed (12 Mbit/s) is above the 10 Mbit/s input limit.
 - The SRAMs have no reset, so the host must load a program after power-up. This is by design.
 - The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
 - More cores: the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number and the RTL is parameterised by `NUM_CORES`; the limit is area (one 512 x 32 SRAM per core).
-- Stretch goals, to report honestly as reached or not: low-speed USB device receive (firmware first, then with the helpers), 10BASE-T transmit, and a 10BASE-T receive attempt. Ethernet frames must fit the 2 KB data memory, and 10BASE-T needs a ±100 ppm clock.
+- Stretch goals: a low-speed USB device answering a full control transfer (GET_DESCRIPTOR) and 10BASE-T transmit (up to 1514-byte frames from the 2 KB data memory, FCS by the CRC unit, link pulses) are shown in simulation against host and receiver models. Not done: 10BASE-T receive, and USB enumeration on a real PC. 10BASE-T on silicon also needs a ±100 ppm clock, which depends on the board's clock source.
 - Not yet tried on hardware.
 - Same-word read-during-write in the data memory relies on the SRAM returning the newly written word when a port reads and writes together. The IHP behavioural model does this, and every simulation and formal check uses that model, but no datasheet statement was found: it is an assumption about the silicon. If it is wrong, only a core reading the exact word the other core writes in the same cycle is affected.
 

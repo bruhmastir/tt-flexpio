@@ -89,10 +89,10 @@ Every instruction above is in the hardware; the serial FIFO flag (`OUT_S`/`IN_S`
 
 ## Stretch goals
 
-The challenge names low-speed USB and 10 Mbit Ethernet as stretch goals. v3 plans for both:
-- **Low-speed USB device receive:** first in firmware on the base ISA (both cores: one samples and undoes NRZI and stuffing, the other checks PID and CRC and answers), then one byte per `IN_S` with the line-coding and CRC helpers. Goal: answer a SETUP + DATA0 from a host model with ACK and a descriptor from data memory; stretch: enumerate on a real PC.
-- **10BASE-T transmit:** Manchester at 6 clocks per bit, with the line-coding helper, frames from data memory and normal link pulses from the other core.
-- **10BASE-T receive:** an attempt, with clock recovery in the Manchester decoder, in simulation against a model with ±100 ppm offset and jitter; hardware only if time allows.
+The challenge names low-speed USB and 10 Mbit Ethernet as stretch goals. Both are shown in simulation, each by a cocotb test with a model of the other end (pins only, so the same tests run on the gate-level netlist in CI):
+- **Low-speed USB device** (`usb_ls_device.asm`, `test_usb_ls_control_read`): one core answers a full control transfer from a host model: SETUP + DATA0 (GET_DESCRIPTOR) acknowledged, the 18-byte device descriptor from data memory in three IN transactions (DATA1, DATA0, DATA1), and the status stage. The serial unit undoes NRZI and bit stuffing, finds the end of packet and follows the host's clock; the CRC unit checks the token CRC5 and the data CRC16. Every answer starts 3.9-5.1 bit times after the host's end of packet (USB allows 2-7.5). Corrupted packets and tokens for other addresses get no answer. Low-speed USB transmit alone is also shown in firmware without the helpers (`usb_ls_tx.asm`).
+- **10BASE-T transmit** (`eth_10bt_tx.asm`, `test_eth_10bt_tx`): frames from data memory, up to the 1514-byte maximum, sent as Manchester at 10 Mbit/s on a differential pair with no gap from preamble to FCS; the CRC unit computes the FCS (CRC-32). Frames end with TP_IDL, and normal link pulses go out between frames.
+- **Not done:** 10BASE-T receive, and enumeration on a real PC (no silicon yet).
 
 ## Assembler and examples
 
