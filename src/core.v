@@ -199,7 +199,7 @@ module core #(
 
 	wire mb_stall = (o_send && mbox_send_stall) || (o_recv && mbox_recv_stall);
 	wire hf_stall = (o_push && c2h_full) || (o_pull && h2c_empty)          // host FIFOs
-	             || ((o_crc || o_crcrd || o_crccfg) && crc_busy);                      // CRC unit still shifting
+	             || ((o_crc || o_crcrd || o_crccfg) && crc_busy);                      // CRC unit busy (shifting, or a serial bit waiting)
 	wire stalled  = d_stall || w_stall || s_stall || mb_stall || hf_stall || o_load;   // a LOAD always holds once
 	wire finish   = exec && !stalled;            // the instruction completes this cycle
 	wire first    = exec && !ss_done;            // first cycle of the instruction in execute
