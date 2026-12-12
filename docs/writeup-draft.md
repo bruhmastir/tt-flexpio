@@ -113,6 +113,8 @@ None of the protocols after SPI use protocol hardware: they are written entirely
 | USB | bit period off by one, no stuffing, short EOP, wrong CRC polynomial, CRC not inverted |
 | Random programs | `<` as `<=`, `>=` as `>`, `SUB` operands swapped, `OR` as `XOR` |
 | Mailbox / memory formal | 3 of 3 planted bugs each |
+| USB device (control read) | no token CRC5 check, no data CRC16 check, no DATA0/DATA1 toggle, answering too early (DELAY 10) or too late, ignoring wLength, no address check (7 of 7; one equivalent mutant found and its redundant instruction removed) |
+| 10BASE-T transmit | FCS not complemented, FCS halves swapped, CRC bit order, 6-byte preamble, 11 Mbit/s, no chaining (gaps), TP_IDL too short / too long / missing, 5-clock link pulse, last byte dropped (11 of 11) |
 
 ### What verification found
 - **A test that could not fail.** While halted, the decoder sees the loader's address, not the instruction at the PC. So the first "halt must not repeat side effects" test passed even with the halt gating removed. Mutation testing showed it.
