@@ -12,7 +12,8 @@
 module regfile (
 	input  wire        clk,
 	input  wire        rst_n,
-	input  wire [3:0]  ra_n, rb_n,    // Ra / Rb of the instruction in execute next cycle
+	input  wire        adv,           // the instruction register loads ra_in / rb_in's instruction
+	input  wire [3:0]  ra_in, rb_in,  // Ra / Rb of the instruction being fetched (used when adv)
 	input  wire [3:0]  rc_i,
 	output wire [15:0] ra, rb,        // Ra / Rb of the instruction in execute (read a cycle early)
 	output wire [15:0] rc,
@@ -30,10 +31,15 @@ module regfile (
 	// write only. This cycle's write becomes the pending write next cycle, so it is applied after the
 	// flops with a 4-bit compare and a 2:1 mux: the 16:1 read mux is off the ALU path, and the late
 	// write enable / data reach no read flop.
-	wire [15:0] ra_next = (w_en && w_a == ra_n) ? w_d : rf[ra_n];
-	wire [15:0] rb_next = (w_en && w_a == rb_n) ? w_d : rf[rb_n];
+	// When the instruction register does not advance, the flops keep their register and only take
+	// the pending write (timing, 2026-12-11): the 16:1 read mux then sees only the fetched
+	// instruction's fields, not the decoded instruction in execute, and adv selects last.
 	reg  [15:0] ra_q, rb_q;
 	reg  [3:0]  ra_iq, rb_iq;
+	wire [15:0] ra_new  = (w_en && w_a == ra_in) ? w_d : rf[ra_in];
+	wire [15:0] rb_new  = (w_en && w_a == rb_in) ? w_d : rf[rb_in];
+	wire [15:0] ra_keep = (w_en && w_a == ra_iq) ? w_d : ra_q;
+	wire [15:0] rb_keep = (w_en && w_a == rb_iq) ? w_d : rb_q;
 	assign ra = (ra_iq == 4'd0) ? 16'd0 : (w_en && w_a == ra_iq) ? w_d : ra_q;
 	assign rb = (rb_iq == 4'd0) ? 16'd0 : (w_en && w_a == rb_iq) ? w_d : rb_q;
 	assign rc = (rc_i == 4'd0) ? 16'd0 : (w_en && w_a == rc_i) ? w_d : rf[rc_i];
@@ -43,8 +49,8 @@ module regfile (
 			for (i = 0; i < 16; i = i + 1) rf[i] <= 16'd0;
 			w_en <= 1'b0; w_a <= 4'd0; w_d <= 16'd0; ra_q <= 16'd0; rb_q <= 16'd0; ra_iq <= 4'd0; rb_iq <= 4'd0;
 		end else begin
-			ra_q <= ra_next; ra_iq <= ra_n;
-			rb_q <= rb_next; rb_iq <= rb_n;
+			ra_q <= adv ? ra_new : ra_keep; if (adv) ra_iq <= ra_in;
+			rb_q <= adv ? rb_new : rb_keep; if (adv) rb_iq <= rb_in;
 			if (w_en) rf[w_a] <= w_d;
 			w_en <= wr_en && wr_a != 4'd0;
 			w_a  <= wr_a;
