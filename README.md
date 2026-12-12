@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs short programs that drive and sample its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C, USB or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> **Status (2026-12-07): this branch is v3, specified but not built yet.** The docs describe the v3 target design ([`docs/design-notes.md`](docs/design-notes.md), "v3"); the RTL, tests and examples are still v2 until the build steps replace them. **v2 is the fallback submission** (branch `dual-core`): two cores sharing a 512 x 16 SRAM, 15 example protocols, every test passing on RTL and gate level, and GDS at 60 MHz with +4.5 ns setup slack. Checkpoint 2027-01-04: if v3 is not running UART, SPI and I2C with host data by then, v2 is submitted. These v3 docs stay off `main` and the submission link until the RTL matches them.
+> **Status (2026-12-12): v3 is built.** The tapeout candidate is branch `v3-main`: every v3 feature below, routed at 60 MHz with setup slack +2.35 ns at the slow corner and hold slack +0.10 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and all 44 cocotb tests passing on the RTL and on the gate-level netlist. The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
 
 ## Why v3
 
@@ -19,7 +19,7 @@ In v2, programs could use only 8 of the 24 pins, the host could not move data in
 | Clock | 60 MHz (`CLOCK_PERIOD` 16.7 ns) |
 | Instructions | 32 bits; one per clock, every jump and branch exactly 2 clocks, taken or not |
 | Instruction memory | 512 x 32 per core (one dual-port IHP SRAM macro each); writable by the host and by either core (`CSTORE`) while running |
-| Data memory | 1024 bytes shared by both cores (a port each), byte and 16-bit word access, read and written by the host while the cores run |
+| Data memory | 2 KB (one 1024 x 16 dual-port IHP SRAM macro) shared by both cores (a port each), byte and 16-bit word access, per-core write protection in 512-byte quarters, read and written by the host while the cores run |
 | Registers | 16 x 16-bit per core, `R0` reads 0 |
 | Pins | 20 for programs: `uio[7:0]` bidirectional, `uo[6:0]` outputs, `ui[4:0]` inputs. Each pin free or owned by one core |
 | Side-set | any instruction can also set 2 pins in the same cycle |
@@ -34,7 +34,7 @@ In v2, programs could use only 8 of the 24 pins, the host could not move data in
              ┌──────────────────────────────┼───────────────────────────┐
              ▼                              ▼                           ▼
    ┌───────────────────┐        ┌───────────────────┐        ┌───────────────────┐
-   │ instr mem 512x32  │◄─CSTORE┤ instr mem 512x32  │        │ data mem 1024 x 8 │
+   │ instr mem 512x32  │◄─CSTORE┤ instr mem 512x32  │        │ data mem 2 KB     │
    │ (core 0, SRAM)    ├CSTORE─►│ (core 1, SRAM)    │        │ (shared, SRAM)    │
    └─────────┬─────────┘        └─────────┬─────────┘        └──┬─────────────┬──┘
              ▼ fetch                      ▼ fetch          port A│        port B│
@@ -82,29 +82,27 @@ The complete reference, with every encoding, cycle count and the assembler synta
 | Stalls, memory, messages | `WAIT` (register or immediate pattern, optional timeout), `DELAY` (1-65536), `LOAD`/`STORE` (byte or `.W` word), `CSTORE`, `SEND`, `RECV`, `MBOX` |
 | Data and ALU | `LDI` (16-bit), `MOV`, `ADD SUB AND OR XOR SHL SHR ROL ROR NOT SWAP BREV BREVB PAR`, each with a register or an 11-bit immediate operand |
 | Control | `JMP`, `CALL`, `RET`, `BR EQ/NE/LT/GE` (register or immediate), `BRBIT`, `DJNZ` |
-| Reserved (deferred) | `JMPR`, `BRQ`, `PUSH`, `PULL`, `FSTAT`, `IRQ`, the serial FIFO flag, and the helpers `SERMODE`, `CRC`, `CRCRD` |
+| Host FIFOs and jumps | `PUSH`, `PULL`, `FSTAT`, `IRQ`, `JMPR` (jump tables), `BRQ` (branch on FIFO or mailbox state) |
+| Helpers | `SERMODE` (line coding: NRZI, bit stuffing, Manchester transmit, differential output and SE0, gapless chaining, receive resync), `CRC`, `CRCCFG`, `CRCRD` (a CRC unit per core, CRC5 to CRC32) |
 
-Deferred features have their encodings, config registers and RTL hook points reserved now, so adding one later fills it in without re-encoding anything. After the base runs, they come in this order: `READ_IMEM`, the `DBG` view, then two helpers: a CRC unit per core (CRC5 to CRC32) and line coding in the serial unit (NRZI, bit stuffing, Manchester, differential output, gapless chaining). Then host FIFOs and `STEP`.
+Every instruction above is in the hardware; the serial FIFO flag (`OUT_S`/`IN_S` straight to the host FIFOs) is reserved and ignored. The host port adds `READ_IMEM`, single-step (`STEP`), the `DBG` view and the host FIFOs with an IRQ flag ([`docs/info.md`](docs/info.md)).
 
 ## Stretch goals
 
-The challenge names low-speed USB and 10 Mbit Ethernet as stretch goals. v3 plans for both:
-- **Low-speed USB device receive:** first in firmware on the base ISA (both cores: one samples and undoes NRZI and stuffing, the other checks PID and CRC and answers), then one byte per `IN_S` with the line-coding and CRC helpers. Goal: answer a SETUP + DATA0 from a host model with ACK and a descriptor from data memory; stretch: enumerate on a real PC.
-- **10BASE-T transmit:** Manchester at 6 clocks per bit, with the line-coding helper, frames from data memory and normal link pulses from the other core.
-- **10BASE-T receive:** an attempt, with clock recovery in the Manchester decoder, in simulation against a model with ±100 ppm offset and jitter; hardware only if time allows.
+The challenge names low-speed USB and 10 Mbit Ethernet as stretch goals. Both are shown in simulation, each by a cocotb test with a model of the other end (pins only, so the same tests run on the gate-level netlist in CI):
+- **Low-speed USB device** (`usb_ls_device.asm`, `test_usb_ls_control_read`): one core answers a full control transfer from a host model: SETUP + DATA0 (GET_DESCRIPTOR) acknowledged, the 18-byte device descriptor from data memory in three IN transactions (DATA1, DATA0, DATA1), and the status stage. The serial unit undoes NRZI and bit stuffing, finds the end of packet and follows the host's clock; the CRC unit checks the token CRC5 and the data CRC16. Every answer starts 3.9-5.1 bit times after the host's end of packet (USB allows 2-7.5). Corrupted packets and tokens for other addresses get no answer. Low-speed USB transmit alone is also shown in firmware without the helpers (`usb_ls_tx.asm`).
+- **10BASE-T transmit** (`eth_10bt_tx.asm`, `test_eth_10bt_tx`): frames from data memory, up to the 1514-byte maximum, sent as Manchester at 10 Mbit/s on a differential pair with no gap from preamble to FCS; the CRC unit computes the FCS (CRC-32). Frames end with TP_IDL, and normal link pulses go out between frames.
+- **Not done:** 10BASE-T receive, and enumeration on a real PC (no silicon yet).
 
 ## Assembler and examples
 
-`test/assembling/assembler.py` turns assembly with labels and `.equ` constants into a `$readmemh` hex file. The v3 assembler (build step 1) accepts the v2 mnemonics wherever their meaning is unchanged, so the v2 examples port mostly mechanically:
+`test/assembling/assembler.py` turns assembly with labels and `.equ` constants into a `$readmemh` hex file. Each example has a cocotb test that checks it against a model of the device on the other end:
 
-UART TX and echo, SPI 3- and 4-wire and modes 0-3, I2C master, a full-duplex UART bridge and an upper-case echo on two cores, low-speed USB transmit, PS/2, SWD, WS2812, 1-Wire, DS18B20, NEC IR.
+UART TX, echo, upper-case echo and a full-duplex bridge on two cores; SPI read, 4-wire and modes 0-3; I2C master; PS/2 receive; SWD read; WS2812; 1-Wire ROM read and DS18B20; NEC IR; low-speed USB transmit; a self-test.
 
-New examples only v3 can do:
-- USB packets from the host through data memory, with no reload;
-- a protocol hot-swap with `CSTORE` while the other core keeps running;
-- an I2C target.
-
-The larger examples (I2C 98 words, DS18B20 84, SWD 71) are expected to shrink by about a third; the write-up will report the measured numbers.
+Examples only v3 can do:
+- UART text and USB packets written by the host into data memory while both cores run, with no program reload (`uart_tx_host.asm`, `usb_ls_packet.asm` + `usb_ls_tx.asm`);
+- a protocol hot-swap with `CSTORE`, and the host patching a running core's program (`test_cstore_hot_swap`, `test_host_patches_running_core`).
 
 ## Verification
 
@@ -112,8 +110,8 @@ The v2 approach carries over to v3:
 - **Pins only.** Every test drives and observes the chip only through its pins, the way the real host does, so the same tests run on the RTL and on the gate-level netlist. In v3 all tests go through one SPI host driver (`test/common`), and `PEEK` replaces the v2 debug view.
 - **Device models.** Tests model the device on the other end (UART receiver and sender at ±2 % baud, SPI slaves in all four modes, an I2C bus with a clock-stretching slave, a USB decoder, an SWD target, 1-Wire and DS18B20 devices, an NEC remote, a WS2812) and check what it sees.
 - **Constrained-random programs** on both cores, compared with a Python model on every register, pin and cycle count; in v3 extended to 16 registers, the immediate branches, `DJNZ`, side-set, `PINOWN` and `CSTORE`.
-- **A verification gate on every build step:** directed tests, a place in the random test, formal properties where the spec asks for them, and a mutation run with every survivor explained. A functional coverage report (instruction x condition x stall, every host command, every memory conflict case) comes in build step 5.
-- **Formal checks** (SymbiYosys): the mailbox, the CRC unit against a reference LFSR (when it is added), the instruction memories (`CSTORE` and host writes forwarded to the fetch), the data memory (no write ever lost and every read correct, with byte merging, the write buffers, read-during-write and host cycle stealing), and the core's control flow.
+- **A verification gate on every build step:** directed tests, a place in the random test, formal properties where the spec asks for them, and a mutation run with every survivor explained. A functional coverage report (instruction x condition x stall, every host command, every memory conflict case) is in progress.
+- **Formal checks** (SymbiYosys, `formal/`, run in CI): the mailbox, the instruction memories (`CSTORE` and host writes forwarded to the fetch), the data memory (no write ever lost and every read correct, with byte merging, same-word read-during-write and host cycle stealing), and the core's control flow.
 - **Mutation testing.** Every test is run against deliberately broken copies of the design and must fail.
 - **Memories start as X or random** in RTL and gate-level tests, so the load path after reset is really exercised.
 
@@ -126,7 +124,20 @@ make GATES=yes       # cocotb tests on the gate-level netlist (needs the netlist
 
 ## Hardening
 
-The GitHub Actions `gds` workflow builds the chip on every push. v3 has GDS runs at build steps 0 (floorplan with three SRAM macros, and an early timing run of the `LOAD` path), 4 and 7.
+The GitHub Actions `gds` workflow builds the chip on every push.
+
+v3 tapeout candidate (`v3-main`), 60 MHz, slow corner 1.08 V / 125 °C for setup and fast corner for hold:
+
+| | Value |
+|---|---|
+| Worst setup / hold slack | +2.35 ns / +0.10 ns, no violations at any corner |
+| Utilisation | 67.5 % with the three SRAM macros, 47.8 % standard cells |
+| Standard cells | 25,028 (2,300 flip-flops) |
+| Power | 10.5 mW (typical) |
+| DRC / LVS / precheck | clean / match / pass |
+| Open warnings | 19 max slew (SRAM inputs), 67 max capacitance (SRAM outputs), 162 max fanout (clock-tree leaf buffers), 2 antenna nets (instruction-memory pins); explained in the write-up |
+
+Routing needed three flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.10, clock nets on Metal3/Metal4 only, and a 25 µm halo around the SRAM macros. `docs/design-notes.md` has every run.
 
 History up to v2, all at 60 MHz, slack at the slow corner (1.08 V, 125 °C):
 
@@ -143,7 +154,7 @@ Details of every run are in `docs/design-notes.md`.
 
 | Path | Contents |
 |---|---|
-| `src/` | RTL (still v2 on this branch until the build steps replace it), `flexpio_isa.vh` (opcodes), SRAM macro stubs |
+| `src/` | RTL, `flexpio_isa.vh` (opcodes), SRAM behavioural models |
 | `test/` | pin-level testbenches, shared host tasks (`test/common/`), cocotb tests (`test.py`) |
 | `test/assembling/` | assembler, its self-check, example programs |
 | `formal/` | SymbiYosys checks |

@@ -24,7 +24,7 @@ from assembler import assemble  # noqa: E402
 from flexpio_model import Chip  # noqa: E402
 
 HALF = 4          # SCK half period in clocks: SCK = f / 8
-DM_BYTES = 2048 if os.environ.get("DM_AW") == "11" else 1024   # make DM_AW=11: 2 KB data memory
+DM_BYTES = 1024 if os.environ.get("DM_AW") == "10" else 2048   # as project.v (2 KB); make DM_AW=10: 1 KB
 
 
 class Host:
@@ -2133,8 +2133,8 @@ end:    JMP  end
 
 @cocotb.test()
 async def test_dmem_2k(dut):
-    """Only with make DM_AW=11 (passes at once otherwise): the upper KB is separate from the lower
-    one, for the host and for LOAD/STORE with an index register above 1023."""
+    """The 2 KB data memory (the default, as project.v; skipped with make DM_AW=10): the upper KB is
+    separate from the lower one, for the host and for LOAD/STORE with an index register above 1023."""
     if DM_BYTES != 2048:
         dut._log.info("1 KB data memory: nothing to check")
         return
@@ -2155,3 +2155,216 @@ end:    JMP   end
     p = await wait_pc(h, 0, 5)
     assert p["regs"][4] == 0x4433
     assert await h.read_dmem(0x7FE, 2) == [0xEF, 0xBE]
+
+
+# ---- Low-speed USB control transfer: the host side, on the pins -------------------------------
+
+USB_LS_BIT = int(os.environ.get("USB_BIT_DEV", "40"))
+
+
+def usb_crc5(v, n=11):
+    crc = 0x1F
+    for k in range(n):
+        crc = (crc >> 1) ^ 0x14 if (crc ^ (v >> k)) & 1 else crc >> 1
+    return crc ^ 0x1F
+
+
+def usb_token(pid, addr, ep):
+    v = (addr & 0x7F) | ((ep & 0xF) << 7)
+    v |= usb_crc5(v) << 11
+    return [pid, v & 0xFF, v >> 8]
+
+
+def usb_data(pid, payload):
+    crc = crc16_usb(bytes(payload))
+    return [pid] + list(payload) + [crc & 0xFF, crc >> 8]
+
+
+def usb_raw_line_bits(packet):
+    """D- level per bit (NRZI from J = 1, stuffed) for SYNC + the packet bytes, then EOP."""
+    lvl, ones, out = 1, 0, []
+    for b in [0x80] + list(packet):
+        for k in range(8):
+            bit = (b >> k) & 1
+            if not bit:
+                lvl ^= 1
+            out.append(lvl)
+            ones = ones + 1 if bit else 0
+            if ones == 6:
+                lvl ^= 1
+                out.append(lvl)
+                ones = 0
+    return out + ["se0", "se0", 1]
+
+
+async def usb_host_send(dut, packet, corrupt_bit=None):
+    """Drive one packet on uio_in (J = D- high); return when the EOP's SE0 ends (the J starts)."""
+    bits = usb_raw_line_bits(packet)
+    if corrupt_bit is not None:                # flip one data level: the CRC must catch it
+        bits[corrupt_bit] ^= 1
+    for i, lv in enumerate(bits):
+        if lv == 1 and i == len(bits) - 1:
+            dut.uio_in.value = 0b10
+            return
+        dut.uio_in.value = 0b00 if lv == "se0" else (0b10 if lv else 0b01)
+        await ClockCycles(dut.clk, USB_LS_BIT)
+
+
+async def usb_device_reply(dut, expect_reply=True):
+    """Capture the chip's answer after the host's EOP. Returns (bytes, gap in bit times)."""
+    line = await usb_capture(dut, 9000 if expect_reply else 18 * USB_LS_BIT)
+    if not expect_reply:
+        assert "10" not in line and "01" not in line, "the device answered a packet it must ignore"
+        return None, None
+    got, _, errs = usb_decode(line)
+    assert not errs, errs
+    gap = next(i for i, s in enumerate(line) if s == "10") / USB_LS_BIT
+    return got, gap
+
+
+@cocotb.test()
+async def test_usb_ls_control_read(dut):
+    """usb_ls_device.asm: a full low-speed USB control read. The host sends SETUP + DATA0
+    (GET_DESCRIPTOR, device), takes the 18-byte descriptor in three IN transactions (DATA1, DATA0,
+    DATA1), and ends with the status stage (OUT + zero-length DATA1). Every device answer must
+    start 2 to 7.5 bit times after the host's end of packet. A corrupted DATA0, a token with a bad
+    CRC5 and a token for another address get no answer."""
+    h = await setup(dut)
+    dev_desc = [18, 1, 0x10, 0x01, 0, 0, 0, 8, 0x09, 0x12, 0x34, 0x56, 0x00, 0x01, 1, 2, 0, 1]
+    cfg_desc = [9, 2, 18, 0, 1, 1, 0, 0x80, 50]
+    await h.write_dmem(0x220, dev_desc)
+    await h.write_dmem(0x240, cfg_desc)
+    dut.uio_in.value = 0b10                       # idle J
+    await h.load(0, assemble_file("usb_ls_device.asm"))
+    await h.run(1)
+    await ClockCycles(dut.clk, 200)
+    gaps = []
+
+    async def transaction(token, data=None, reply=True, corrupt=None):
+        await usb_host_send(dut, token)
+        if data is not None:
+            await ClockCycles(dut.clk, 4 * USB_LS_BIT)
+            await usb_host_send(dut, data, corrupt)
+        got, gap = await usb_device_reply(dut, reply)
+        if got is not None:
+            gaps.append(gap)
+        await ClockCycles(dut.clk, 4 * USB_LS_BIT)
+        return got
+
+    def get_descriptor(dtype, length):
+        return usb_data(0xC3, [0x80, 6, 0, dtype, 0, 0, length & 0xFF, length >> 8])
+
+    # A corrupted request: no handshake. A token for address 5: ignored.
+    assert await transaction(usb_token(0x2D, 0, 0), get_descriptor(1, 64), reply=False,
+                             corrupt=40) is None
+    assert await transaction(usb_token(0x2D, 5, 0), get_descriptor(1, 64), reply=False) is None
+    bad_crc5 = usb_token(0x2D, 0, 0)
+    bad_crc5[2] ^= 0x08                           # one CRC5 bit wrong: the token is ignored
+    assert await transaction(bad_crc5, get_descriptor(1, 64), reply=False) is None
+    # Setup stage
+    assert await transaction(usb_token(0x2D, 0, 0), get_descriptor(1, 64)) == [0x80, 0xD2]
+    # Data stage: 18 bytes in 8 + 8 + 2, alternating DATA1 / DATA0, each acknowledged by the host
+    got = []
+    for k, pid in enumerate([0x4B, 0xC3, 0x4B]):
+        r = await transaction(usb_token(0x69, 0, 0))
+        chunk = dev_desc[8 * k:8 * k + 8]
+        assert r == [0x80] + usb_data(pid, chunk), (k, r)
+        got += r[2:-2]
+        await usb_host_send(dut, [0xD2])           # host ACK
+        await ClockCycles(dut.clk, 4 * USB_LS_BIT)
+    assert got == dev_desc
+    # Status stage
+    assert await transaction(usb_token(0xE1, 0, 0), usb_data(0x4B, [])) == [0x80, 0xD2]
+    # A second request, shorter than the descriptor: wLength = 4 of the configuration descriptor
+    assert await transaction(usb_token(0x2D, 0, 0), get_descriptor(2, 4)) == [0x80, 0xD2]
+    r = await transaction(usb_token(0x69, 0, 0))
+    assert r == [0x80] + usb_data(0x4B, cfg_desc[:4]), r
+    await usb_host_send(dut, [0xD2])
+    await ClockCycles(dut.clk, 4 * USB_LS_BIT)
+    assert await read_counters(h) == [2, 4, 1, 1]
+    dut._log.info(f"turnaround (bit times): {[round(g, 2) for g in gaps]}")
+    assert all(2 <= g <= 7.5 for g in gaps), gaps
+
+
+async def read_counters(h):
+    return await h.read_dmem(0x000, 4)
+
+
+# ---- 10BASE-T transmit ------------------------------------------------------------------------
+
+def eth_decode(line, start):
+    """Manchester at 6 clocks per bit from line[start] (states 'TD+TD-'): every bit cell must be
+    3 clocks of the complement of the bit then 3 of the bit, with TD- = not TD+. Returns
+    (bits, index after the last cell)."""
+    bits, t = [], start
+    while t + 6 <= len(line):
+        first, second = line[t:t + 3], line[t + 3:t + 6]
+        if len(set(first)) != 1 or len(set(second)) != 1 or first[0] not in ("01", "10") \
+                or second[0] not in ("01", "10") or first[0] == second[0]:
+            break
+        bits.append(1 if second[0] == "10" else 0)
+        t += 6
+    return bits, t
+
+
+@cocotb.test()
+async def test_eth_10bt_tx(dut):
+    """eth_10bt_tx.asm: 10BASE-T frames from the data memory, Manchester at 10 Mbit/s with TD- the
+    complement of TD+. A receiver model checks every bit cell, no gap from the preamble to the end
+    of the FCS, the preamble and SFD, the bytes, the FCS (CRC-32), TP_IDL (TD+ high 250-450 ns,
+    then idle) and the normal link pulses between frames (100 ns, at the set period). One frame is
+    the 1514-byte maximum, which the 2 KB data memory holds."""
+    import zlib
+    h = await setup(dut)
+    await h.write_dmem(0x000, [0, 0, 2, 0])          # GO = 0, link pulse every 2000 clocks
+    await h.load(0, assemble_file("eth_10bt_tx.asm"))
+    await h.run(1)
+    rng = random.Random(10)
+    mac_dst, mac_src = [0xFF] * 6, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+    frames = [mac_dst + mac_src + [0x08, 0x00] + [rng.randrange(256) for _ in range(46)],
+              mac_dst + mac_src + [0x88, 0xB5] + [rng.randrange(256) for _ in range(1500)]]
+    line = []
+    stop = [False]
+
+    async def rec():
+        while not stop[0]:
+            await ClockCycles(dut.clk, 1)
+            line.append(pad(dut, 0) + pad(dut, 1))
+
+    cocotb.start_soon(rec())
+    await ClockCycles(dut.clk, 5000)                  # link pulses only
+    for n, fr in enumerate(frames):
+        await h.write_dmem(0x010, fr)
+        t0 = len(line)
+        await h.write_dmem(0x000, [len(fr) & 0xFF, len(fr) >> 8])   # GO = length
+        for _ in range(400):
+            await ClockCycles(dut.clk, 500)
+            if await h.read_dmem(0x000, 2) == [0, 0]:
+                break
+        else:
+            raise AssertionError("GO never cleared")
+        await ClockCycles(dut.clk, 3000)
+        start = next(i for i in range(t0, len(line)) if line[i] == "01")   # first half of bit 1
+        bits, end = eth_decode(line, start)
+        want = fr + list(zlib.crc32(bytes(fr)).to_bytes(4, "little"))
+        nbits = 64 + 8 * len(want)
+        assert len(bits) == nbits, (n, len(bits), nbits, line[end:end + 8])
+        got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, nbits, 8)]
+        assert got[:8] == [0x55] * 7 + [0xD5], got[:8]
+        assert got[8:] == want, n
+        tp = 0
+        while line[end + tp] == "10":
+            tp += 1
+        if bits[-1] == 1:                              # the last half-bit was already high
+            tp += 3
+        assert 15 <= tp <= 27, f"TP_IDL {tp} clocks"
+        assert line[end + tp - (3 if bits[-1] else 0)] == "00", line[end + tp - 3:end + tp + 3]
+        dut._log.info(f"frame {n}: {len(fr)} bytes + FCS ok, TP_IDL {tp} clocks")
+    stop[0] = True
+    assert await h.read_dmem(0x004, 2) == [2, 0]
+    # link pulses: 6 clocks of TD+ high between idle, about 2000 clocks apart, outside the frames
+    s = "".join("H" if x == "10" else ("0" if x == "00" else "x") for x in line[:5000])
+    pulses = [m.start() for m in re.finditer(r"0H{6}0", s)]
+    assert len(pulses) >= 2 and "x" not in s, (pulses, s.count("x"))
+    gaps = [b - a for a, b in zip(pulses, pulses[1:])]
+    assert all(1990 <= g <= 2030 for g in gaps), gaps

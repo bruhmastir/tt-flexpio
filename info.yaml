@@ -3,7 +3,7 @@ project:
   title:        "FlexPIO"      # Project title
   author:       "Ahmet Aslan"      # Your name
   discord:      "bruhmastir"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "A programmable protocol-emulator with two cores: 32-bit ISA, 512 instruction words per core, 1 KB shared data memory, 16 x 16-bit registers per core, 20 programmable pins and an SPI host port (v3)."      # One line description of what your project does
+  description:  "A programmable protocol-emulator with two cores: 32-bit ISA, 512 instruction words per core, 2 KB shared data memory, 16 x 16-bit registers per core, 20 programmable pins and an SPI host port (v3)."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     60000000  # Clock frequency in Hz (or 0 if not applicable)
 
@@ -59,7 +59,7 @@ pinout:
   uo[4]: "OUT4: core output (group 1, bit 4)"
   uo[5]: "OUT5: core output (group 1, bit 5)"
   uo[6]: "OUT6: core output (group 1, bit 6)"
-  uo[7]: "SDO: host port data out while CS_N = 0"
+  uo[7]: "SDO: host port data out while CS_N = 0, IRQ while CS_N = 1"
 
   # Bidirectional pins
   uio[0]: "GPIO0: core bidirectional pin (group 0, bit 0)"

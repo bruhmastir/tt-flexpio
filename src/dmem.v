@@ -9,7 +9,10 @@
 //     write the same byte, core 0's byte wins and both cores' collision flags are set.
 //   - A core read of a word the other port writes in the same cycle: the read is done on the
 //     WRITING port instead, with read and write together (the macro then returns the new word,
-//     "write-through", datasheet). The reader gets the word including the other core's write.
+//     "write-through"). Source: the IHP behavioural model used by every simulation and formal
+//     check (RM_IHPSG13_2P_core_behavioral_bm_bist_ideal.v: with WEN and REN both set, DOUT gets
+//     the merged word); no datasheet statement was found, so this is an assumption about the
+//     silicon. The reader gets the word including the other core's write.
 //     This replaces the write buffers of the spec draft (docs/v3-overnight-log.md, decision N2).
 //   - The host waits while either core touches the same word, or while its port's core is busy.
 // No core ever waits for the memory, and no write is lost.

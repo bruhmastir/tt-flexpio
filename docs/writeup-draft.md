@@ -26,7 +26,7 @@ The judging puts flexibility first, so the design question was not "how do I bui
   - `DELAY` (1-65536 cycles) and `WAIT` (stall until the pins match a register or immediate pattern, optionally giving up after a number of bit periods).
   - Pipeline: the SRAM registers the fetch address, an instruction register holds the word and its decoded control flags, then execute. There is no branch prediction, because it would make timing depend on history.
 - **Side-set:** every instruction can also set 2 consecutive pins in the same cycle (SPI SCK + CS, I2C SCL + SDA, USB D+/D-, SWD SWCLK + SWDIO).
-- **Data memory:** 1024 bytes shared by both cores, one port each, so the cores never wait for each other. `LOAD`/`STORE` read and write a byte or a 16-bit word at `base + Ra`, so one register reaches all 1024 bytes. Two writes to one word in a cycle are merged (different bytes) or won by core 0 (same byte); small write buffers make a read of a word the other core is writing return the right bytes. The host uses idle port cycles.
+- **Data memory:** 2 KB (one 1024 x 16 dual-port SRAM) shared by both cores, one port each, so the cores never wait for each other. `LOAD`/`STORE` read and write a byte or a 16-bit word at `base + Ra`, so one register reaches all 2048 bytes. Two writes to one word in a cycle are merged (different bytes) or won by core 0 (same byte); a read of a word the other core is writing in the same cycle is moved to the writing port, so it returns the new word. Each core can be kept from writing any 512-byte quarter. The host uses idle port cycles.
 - **Code as data:** `CSTORE` writes two 16-bit registers as an instruction word into either core's memory, so programs can build code and protocols can be hot-swapped.
 - **Mailboxes:** a 2-deep queue of 16-bit messages each way between the cores. A `SEND` at cycle t lets a waiting `RECV` finish at t + 1, so two cores stay cycle-exact with each other.
 - **Pins:** 20 pins for programs, in three 8-bit groups (`uio` bidirectional, `uo` outputs, `ui` inputs).
@@ -113,6 +113,8 @@ None of the protocols after SPI use protocol hardware: they are written entirely
 | USB | bit period off by one, no stuffing, short EOP, wrong CRC polynomial, CRC not inverted |
 | Random programs | `<` as `<=`, `>=` as `>`, `SUB` operands swapped, `OR` as `XOR` |
 | Mailbox / memory formal | 3 of 3 planted bugs each |
+| USB device (control read) | no token CRC5 check, no data CRC16 check, no DATA0/DATA1 toggle, answering too early (DELAY 10) or too late, ignoring wLength, no address check (7 of 7; one equivalent mutant found and its redundant instruction removed) |
+| 10BASE-T transmit | FCS not complemented, FCS halves swapped, CRC bit order, 6-byte preamble, 11 Mbit/s, no chaining (gaps), TP_IDL too short / too long / missing, 5-clock link pulse, last byte dropped (11 of 11) |
 
 ### What verification found
 - **A test that could not fail.** While halted, the decoder sees the loader's address, not the instruction at the PC. So the first "halt must not repeat side effects" test passed even with the halt gating removed. Mutation testing showed it.
@@ -128,20 +130,33 @@ None of the protocols after SPI use protocol hardware: they are written entirely
 - **A hang instead of a failure.** An old test once waited forever for edges on the wrong pin. All waits now have limits, so a broken design fails in seconds.
 
 ### Gate level
-The cocotb tests run on the routed netlist (with the SRAM's behavioural model) in CI after every hardening run. **[fill in after the final run]** which tests, and the result.
+The cocotb tests run on the routed netlist (with the SRAM's behavioural model) in CI after every hardening run. On the tapeout candidate all 44 tests pass at gate level, the same 44 that pass on the RTL (run 48835312982).
 
 ## 5. Physical design
 
-| | Value |
-|---|---|
-| Area | 8x4 tiles, 17.3 % placement utilisation (v2) |
-| Memory | one IHP 512 x 16 dual-port SRAM macro (v2). v3 plans two 512 x 32 and one 512 x 16, about 32 % of the die before halos |
-| Standard cells | 8,477 (v2) |
-| Clock | 60 MHz (16.7 ns) |
-| Worst setup slack | 4.47 ns at the slow corner (1.08 V, 125 °C), v2 `2953161` |
-| Worst hold slack | 0.06 ns at the fast corner, after hold repair (v2) |
-| Power | 6.4 mW (v2) |
-| DRC / LVS | clean / match |
+| | v3 (tapeout candidate) | v2 (`2953161`) |
+|---|---|---|
+| Area | 8x4 tiles, 67.5 % utilisation with the macros, 47.8 % standard cells | 8x4 tiles, 17.3 % |
+| Memory | three IHP dual-port SRAM macros: 512 x 32 per core, 1024 x 16 shared data memory | one 512 x 16 |
+| Standard cells | 25,028 (2,300 flip-flops) | 8,477 |
+| Clock | 60 MHz (16.7 ns) | 60 MHz |
+| Worst setup slack (slow corner, 1.08 V, 125 °C) | +2.35 ns | +4.47 ns |
+| Worst hold slack (fast corner) | +0.10 ns | +0.06 ns |
+| Power | 10.5 mW | 6.4 mW |
+| DRC / LVS / precheck | clean / match / pass | clean / match / pass |
+| Open warnings | 19 max slew, 67 max capacitance, 162 max fanout, 2 antenna nets | |
+
+The open warnings are reported, not hidden:
+- **Max slew (19):** all on SRAM macro inputs: 14 on the data memory (data, byte mask, address and write enable; its pins sit on its top edge, far from the cores) and 5 on the instruction memories. Worst 1.12 ns against the macro's 0.595 ns limit. Every path still meets setup and hold at all three corners.
+- **Max capacitance (67):** all on SRAM macro outputs (15 on the data memory, 51 on the instruction memories at the slow corner). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
+- **Max fanout (162):** all are clock-tree leaf buffers driving 16-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
+- **Antenna (2 nets):** two Metal3 nets into instruction-memory pins (`A_ADDR[5]` of core 1's memory, ratio 1.63; `B_WEN` of core 0's, ratio 1.14) after diode insertion. The Tiny Tapeout precheck passes.
+
+Routing all of v3 took three flow settings, each commented and reversible in `src/config.json`:
+- The global router keeps a reserve on every layer (default 30 %). With every v3 feature, global routing overflowed 2,412 times at 30 %, 9 at 15 % and 0 at 10 %, and most of the overflow was short nets above the data memory being forced across the macro. The candidate uses 10 %. Detailed routing still uses the real tracks, and DRC is clean.
+- Clock nets on Metal3/Metal4 only: the main clock route had been running along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
+- A 25 µm halo around the SRAM macros, which keeps cells away from the macros' pin edges.
+- A small RTL change bought the last margin: pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction (about one flop and 32 multiplexers per core) moved setup slack from +1.50 to +2.35 ns.
 
 The timing story is worth telling.
 - The first run met timing at 50 MHz but showed that paths ending at output pins would fail at 60 MHz (TT assumes 4 ns of external delay). Registering the outputs fixed that.
@@ -154,12 +169,13 @@ The timing story is worth telling.
 
 ## 6. Limits and future work
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
-- USB is transmit only.
+- USB: low-speed only (1.5 Mbit/s); full speed (12 Mbit/s) is above the 10 Mbit/s input limit.
 - The SRAMs have no reset, so the host must load a program after power-up. This is by design.
 - The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
 - More cores: the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number and the RTL is parameterised by `NUM_CORES`; the limit is area (one 512 x 32 SRAM per core).
-- Stretch goals, to report honestly as reached or not: low-speed USB device receive (firmware first, then with the helpers), 10BASE-T transmit, and a 10BASE-T receive attempt. Ethernet frames must fit the 1024-byte data memory, and 10BASE-T needs a ±100 ppm clock.
+- Stretch goals: a low-speed USB device answering a full control transfer (GET_DESCRIPTOR) and 10BASE-T transmit (up to 1514-byte frames from the 2 KB data memory, FCS by the CRC unit, link pulses) are shown in simulation against host and receiver models. Not done: 10BASE-T receive, and USB enumeration on a real PC. 10BASE-T on silicon also needs a ±100 ppm clock, which depends on the board's clock source.
 - Not yet tried on hardware.
+- Same-word read-during-write in the data memory relies on the SRAM returning the newly written word when a port reads and writes together. The IHP behavioural model does this, and every simulation and formal check uses that model, but no datasheet statement was found: it is an assumption about the silicon. If it is wrong, only a core reading the exact word the other core writes in the same cycle is affected.
 
 ## 7. Use of AI tools
 

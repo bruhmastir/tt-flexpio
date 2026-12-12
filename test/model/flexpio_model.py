@@ -6,7 +6,7 @@ field positions come from src/flexpio_isa.vh through the assembler, so they are 
 What it models, for the constrained-random test and for checking examples:
   - NUM_CORES cores: 16 x 16-bit registers (R0 = 0), PC (9 bits), a 4-deep return stack;
   - each core's 512 x 32 instruction memory, and CSTORE into any of them;
-  - the shared 1024-byte data memory (byte and word LOAD/STORE, base + Ra, the + forms);
+  - the shared data memory (2048 bytes on the chip, 1024 with make DM_AW=10) (byte and word LOAD/STORE, base + Ra, the + forms);
   - pins: groups uio / uo / ui, owners with the FREE state, PINOWN with its write-back, OUT_P / OUT_I
     with modes, side-set, the sticky pin-fault flag;
   - the mailbox (SEND / RECV / MBOX) with 2-deep queues;
