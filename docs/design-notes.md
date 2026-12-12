@@ -250,6 +250,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
   - 2026-12-11, Claude: timing pre-decode in `regfile.v`/`core.v` (Ra/Rb flops keep their register unless the instruction register advances; the ALUI immediate select is decoded from the fetched instruction into a flop).
   - 2026-12-10 to 2026-12-12, Claude (user: make it route and pass timing without dropping features, documented and reversible): routing trials on separate branches (`docs/branches.md`); chose global-route reserve 0.10, clock nets on Metal3/Metal4 and a 25 µm macro halo (`src/config.json`, each commented with how to revert); candidate `v3-final-pd` with setup +2.35 ns.
   - 2026-12-12, Claude (user: work through the judge's review): rewrote `docs/isa.md` and `docs/info.md` against the RTL, updated README, `branches.md`, the write-up's physical section (open slew/cap/fanout/antenna warnings from the sign-off reports), `info.yaml`'s description; the RTL tests now default to the 2 KB data memory the chip has.
+  - 2026-12-12, Claude (user: fix the RTL quirks found in review on separate branches, merge if all passes): three small RTL fixes, one branch each (`v3-quirk-brq`, `v3-quirk-flags`, `v3-quirk-crc`), combined in `v3-quirks`; see the change log entry of the same date.
 
 ## Program loader (protocol decided 2026-12-01)
 
@@ -1225,3 +1226,7 @@ None (all settled on 2026-12-07). New questions go here as they come up during t
 ## Change log
 
 - 2026-11-29: Added `src/flexpio_isa.vh` and refactored the decoder to per-opcode flags. Checked: all 32 opcodes simulated; the 12 unassigned opcodes produce no control signals. `info.yaml` tiles changed 6x4 → 8x4.
+- 2026-12-12: Three behaviours found in review fixed in the RTL (user's go-ahead), each with a check that fails on the old RTL:
+  - `BRQ ROOM` to a core with no queue (core 2-7, or the core's own number) is never taken, like `MSG`; it was always taken. `core.v` gets `NUM_CORES`; the Python model follows. Check: `test_jmpr_brq`.
+  - Sticky flags (config `0x06`): an event registered in the clock of the host's write-1-to-clear still sets its flag; the clear used to overwrite the register and lose it. Check: `formal/host_flags.sby` (from pins the two orders look the same).
+  - CRC unit: a serial-fed bit (`SERMODE CRC`) is held one clock and goes in ahead of a `CRC` instruction's shifting, so overlapping the two loses nothing; a fed bit used to be dropped while a `CRC` shifted. `busy` covers the waiting bit. Check: `test_crc_feed_overlap`.
