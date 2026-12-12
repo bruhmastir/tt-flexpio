@@ -1,0 +1,24 @@
+# Sticky flags in src/host.v (assertions in its `ifdef FORMAL block): an event sets its flag even in
+# the clock the host clears the flags (fixed 2026-12-12), and a flag is cleared only by the host.
+# The inputs are unconstrained. Prove mode holds for every reachable state; the cover finds an SPI
+# WRITE_CFG 0x06 that clears flag 2 in the same clock as a write-protect event.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 80
+
+[engines]
+prove: smtbmc yices
+cover: smtbmc yices
+
+[script]
+read -formal host.v
+prep -top host
+
+[files]
+../src/host.v

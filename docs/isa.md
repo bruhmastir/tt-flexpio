@@ -204,7 +204,7 @@ A core number that does not exist (or the core's own number) makes `SEND`/`RECV`
 | `10` | `LT`: `Ra < B` (unsigned) | `MSG`: a message from core k is waiting |
 | `11` | `GE`: `Ra >= B` (unsigned) | `ROOM`: the queue to core k has room |
 
-`BRQ` ignores k for `HDATA`/`HROOM`. For a core k that does not exist (or the core's own number), `MSG` is never taken and `ROOM` always is.
+`BRQ` ignores k for `HDATA`/`HROOM`. For a core k that does not exist (or the core's own number), neither `MSG` nor `ROOM` is ever taken (there is no queue).
 
 Stepping past address 511 wraps to 0. Every target reaches the whole 512 words.
 
@@ -224,7 +224,7 @@ The CRC unit and the serial unit's line coding are built into every core. Togeth
   - A final XOR is done by the program (`NOT`, `XOR`).
 - Checked in the tests against the standard check values: CRC-16/ARC, CRC-16/USB, CRC-8/MAXIM (1-Wire, DS18B20), CRC-32 (Ethernet), CRC-16/CCITT-FALSE, CRC-8/SMBUS and CRC-5/USB.
 - **Timing:** `CRC` completes in 1 cycle and the unit then shifts 1 bit per clock in the background. A `CRC`, `CRCRD` or `CRCCFG` issued while it is still shifting waits until it is done.
-- **Serial feed:** with `SERMODE` `CRC` set, every data bit the serial unit sends or receives (not stuff bits) also goes through the CRC register, in the transfer's own bit order (an LSB-first transfer shifts as reflected). Do not issue `CRC` while a fed transfer runs: a fed bit that arrives while a `CRC` is still shifting is not taken.
+- **Serial feed:** with `SERMODE` `CRC` set, every data bit the serial unit sends or receives (not stuff bits) also goes through the CRC register, in the transfer's own bit order (an LSB-first transfer shifts as reflected). A `CRC` may run during a fed transfer: each fed bit goes in one clock after it arrives, ahead of the `CRC`'s own bits (which wait that clock), so bits go in in the order they arrive and none is lost. `CRC`, `CRCRD` and `CRCCFG` wait while a fed bit is still waiting.
 
 ### Serial mode (`SERMODE`)
 
