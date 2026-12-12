@@ -687,6 +687,41 @@ end:    JMP end
 
 
 @cocotb.test()
+async def test_crc_feed_overlap(dut):
+    """A CRC instruction while a chained OUT_S feeds the same CRC (SERMODE CRC): no bit is lost.
+    OUT_S sends LSB first, so the feed shifts as reflected; with polynomial 0x80000000 (reflected)
+    and start value 0 the register is then a plain shift register of the bits that went in, so 8 serial 1s and 16 instruction 0s must leave exactly eight 1s, in
+    whatever order they went in (until 2026-12-12 a fed bit was dropped while the CRC shifted)."""
+    h = await setup(dut)
+    await h.write_cfg(0x00, [0x00, 0xFE])          # uio0 to core 0
+    for rate in (2, 3, 4):
+        await h.halt(1)
+        await h.load(0, f"""
+        LDI R12, 0x8000
+        LDI R13, 0
+        CRCCFG R12, R13, POLY
+        CRCCFG R13, R13, INIT
+        CRCRD R0, L, CLR
+        PINOWN R5, UIO, CLAIM, 0x01
+        RATE {rate}
+        SERMODE PLAIN, CRC, CHAIN
+        LDI R3, 0xFF
+        OUT_S R3, 0, 8, PAIR 0
+        CRC R0, 16, LSB
+        DELAY 60
+        CRCRD R1, L
+        CRCRD R2, H
+end:    JMP end
+        """)
+        await h.restart(1)
+        await ClockCycles(dut.clk, 300)
+        r = (await h.peek(0))["regs"]
+        v = (r[2] << 16) | r[1]
+        assert bin(v).count("1") == 8, f"RATE {rate}: {v:#010x} holds {bin(v).count('1')} of the 8 serial 1s"
+        assert (v & 0xFF000000) != 0xFF000000 and (v & 0xFF00) != 0xFF00, f"RATE {rate}: {v:#010x}: no overlap"
+
+
+@cocotb.test()
 async def test_mailbox_16bit(dut):
     h = await setup(dut)
     await h.load(0, """
