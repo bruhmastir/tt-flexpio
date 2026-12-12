@@ -217,3 +217,38 @@ async def test_serial_every_length(dut):
     words = [got[2 * i] | (got[2 * i + 1] << 8) for i in range(32)]
     want = [(1 << n) - 1 for n in range(1, 17)] * 2
     assert words == want, [f"{w:04X}" for w in words]
+
+
+@cocotb.test()
+async def test_crc_feed_overlap_ones(dut):
+    """Like test.py's test_crc_feed_overlap, but the CRC instruction's 16 bits are 1s too (mutant
+    fix1: the instruction's shift register moved on while a fed bit went in, losing one of its
+    bits, which the all-0 data there could not show). Polynomial 0x80000000 reflected, start 0: the
+    register is a plain shift register, so all 8 + 16 ones must be in it."""
+    h = await setup(dut)
+    await h.write_cfg(0x00, [0x00, 0xFE])
+    for rate in (2, 3, 4):
+        await h.halt(1)
+        await h.load(0, f"""
+        LDI R12, 0x8000
+        LDI R13, 0
+        CRCCFG R12, R13, POLY
+        CRCCFG R13, R13, INIT
+        CRCRD R0, L, CLR
+        PINOWN R5, UIO, CLAIM, 0x01
+        RATE {rate}
+        SERMODE PLAIN, CRC, CHAIN
+        LDI R3, 0xFF
+        LDI R4, 0xFFFF
+        OUT_S R3, 0, 8, PAIR 0
+        CRC R4, 16, LSB
+        DELAY 60
+        CRCRD R1, L
+        CRCRD R2, H
+end:    JMP end
+        """)
+        await h.restart(1)
+        await ClockCycles(dut.clk, 300)
+        r = (await h.peek(0))["regs"]
+        v = (r[2] << 16) | r[1]
+        assert bin(v).count("1") == 24, f"RATE {rate}: {v:#010x} holds {bin(v).count('1')} of 24 ones"
