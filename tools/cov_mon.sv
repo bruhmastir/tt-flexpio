@@ -17,7 +17,8 @@ module cov_mon;
 	always @(posedge clk) if (tb.rst_n && (cond)) cnt_``name = cnt_``name + 1; \
 	final begin $fdisplay(fd, "%s %0d", `"name`", cnt_``name); $fflush(fd); end
 
-	// ---------------- instructions completed, per core, per opcode; ALU ops; branch conditions
+	// ---------------- instructions completed, per core, per opcode (LOAD: its first cycle, finish_ld1,
+	// since a LOAD never raises finish); ALU ops; branch conditions
 	integer op_cnt [0:1][0:63];
 	integer alu_cnt [0:1][0:15];
 	integer cond_cnt [0:1][0:3];
@@ -29,7 +30,7 @@ module cov_mon;
 		for (j = 0; j < 4; j = j + 1) cond_cnt[i][j] = 0;
 	end
 `define CORE_OPS(c) \
-	always @(posedge clk) if (tb.rst_n && tb.flexpio.g_core[c].u_core.finish) begin : ops_``c \
+	always @(posedge clk) if (tb.rst_n && (tb.flexpio.g_core[c].u_core.finish || tb.flexpio.g_core[c].u_core.finish_ld1)) begin : ops_``c \
 		reg [31:0] ir; ir = tb.flexpio.g_core[c].u_core.ir; \
 		op_cnt[c][ir[31:26]] = op_cnt[c][ir[31:26]] + 1; \
 		if (ir[31:26] == 6'b100010 || ir[31:26] == 6'b100011) alu_cnt[c][ir[3:0]] = alu_cnt[c][ir[3:0]] + 1; \

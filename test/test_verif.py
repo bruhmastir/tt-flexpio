@@ -64,6 +64,13 @@ end:    JMP end
     st = await h.status4()
     assert st[1] & 1, f"core 0's IRQ flag is set anyway: {st}"
     await h.halt(1)
+    await h.write_cfg(0x09, [0x01])                 # now core 0's: the next IRQ raises the pin
+    await h.restart(1)
+    await ClockCycles(dut.clk, 40)
+    assert await irq_pin(dut) == 1, "core 0's IRQ, enabled"
+    await h.status4()
+    assert await irq_pin(dut) == 0, "STATUS clears it"
+    await h.halt(1)
 
     # level source, threshold field 0 = 8 bytes
     await h.load(0, """
@@ -185,3 +192,28 @@ end:    JMP end
     await ClockCycles(dut.clk, 250)
     r = (await h.peek(0))["regs"]
     assert r[2] == 0xFF, f"IN_S read {r[2]:04X}"
+
+
+@cocotb.test()
+async def test_serial_every_length(dut):
+    """IN_S of every length 1-16 (the bit count field, 0 = 16) reads that many bits, right-aligned
+    (LSB first) or left-to-right (MSB first); OUT_S runs at the fastest rates, N = 1 and 2."""
+    h = await setup(dut)
+    await h.write_cfg(0x00, [0x00, 0xFE])
+    dut.uio_in.value = 0x02                         # uio 1 high: every bit read is 1
+    src = ["        RATE 6", "        LDI R5, 0x100"]
+    for n in range(1, 17):
+        src += [f"        IN_S R1, 1, {n}", "        STORE.W R1, [R5]+"]
+    for n in range(1, 17):
+        src += [f"        IN_S R1, 1, {n}, MSB", "        STORE.W R1, [R5]+"]
+    src += ["        LDI R2, 0xA5", "        RATE 1", "        OUT_S R2, 0, 8",
+            "        RATE 2", "        OUT_S R2, 0, 8, MSB", "        LDI R3, 1", "end:    JMP end"]
+    await h.load(0, "\n".join(src))
+    await h.run(1)
+    await ClockCycles(dut.clk, 32 * (16 * 6 + 4) + 200)
+    r = (await h.peek(0))["regs"]
+    assert r[3] == 1, "the program did not finish"
+    got = await h.read_dmem(0x100, 64)
+    words = [got[2 * i] | (got[2 * i + 1] << 8) for i in range(32)]
+    want = [(1 << n) - 1 for n in range(1, 17)] * 2
+    assert words == want, [f"{w:04X}" for w in words]
