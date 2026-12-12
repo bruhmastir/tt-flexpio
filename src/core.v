@@ -20,7 +20,8 @@
 `default_nettype none
 
 module core #(
-	parameter [2:0] CORE_ID = 3'd0
+	parameter [2:0] CORE_ID = 3'd0,
+	parameter       NUM_CORES = 2
 ) (
 	input  wire        clk,
 	input  wire        rst_n,
@@ -163,12 +164,15 @@ module core #(
 		.cond(cond), .dec(dec));
 	// BRQ: the queue states are all registered (mailbox counts; the host FIFOs once they exist)
 	wire [2:0] q_k = ir[19:17];
+	// ROOM needs a queue: a core that does not exist (or the core's own number) has none, so ROOM is
+	// never taken there, the same as MSG (2026-12-12; until then ROOM was always taken for them)
+	wire       q_ok = ({29'd0, q_k} < NUM_CORES) && (q_k != CORE_ID);
 	reg        qcond;
 	always @(*) case (ir[22:21])
 		2'd0:    qcond = !h2c_empty;                  // host data waiting
 		2'd1:    qcond = !c2h_full;                   // room to the host
 		2'd2:    qcond = mbox_in_map[q_k];            // a message from core k is waiting
-		default: qcond = !mbox_out_map[q_k];          // the queue to core k has room
+		default: qcond = q_ok && !mbox_out_map[q_k];  // the queue to core k has room
 	endcase
 	wire take = o_jmp || o_call || o_jmpr || (o_bform && cond) || (o_brq && qcond);
 	// JMPR: base + Ra (low 9 bits, wraps)
