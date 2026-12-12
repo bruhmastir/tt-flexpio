@@ -135,7 +135,7 @@ v3 as built on `main` (GDS run 48969841504, commit `d0255ce`), 60 MHz, slow corn
 | Standard cells | 25,396 (2,304 flip-flops) |
 | Power | 10.6 mW (typical) |
 | DRC / LVS / precheck | clean / match / pass |
-| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 54 max capacitance (SRAM outputs), 163 max fanout (clock-tree buffers), 5 antenna nets (instruction-memory pins); explained in the write-up |
+| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 55 max capacitance (SRAM outputs; 54 at the slow corner), 163 max fanout (clock-tree buffers), 5 antenna nets (instruction-memory pins); explained in the write-up |
 
 Routing needed three flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.15, clock nets on Metal3/Metal4 only, and a 25 µm halo around the SRAM macros. `docs/design-notes.md` has every run.
 

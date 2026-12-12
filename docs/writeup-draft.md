@@ -144,11 +144,11 @@ The cocotb tests run on the routed netlist (with the SRAM's behavioural model) i
 | Worst hold slack (fast corner) | +0.07 ns | +0.06 ns |
 | Power | 10.6 mW | 6.4 mW |
 | DRC / LVS / precheck | clean / match / pass | clean / match / pass |
-| Open warnings | 32 max slew, 54 max capacitance, 163 max fanout, 5 antenna nets | |
+| Open warnings | 32 max slew, 55 max capacitance, 163 max fanout, 5 antenna nets | |
 
 The open warnings are reported, not hidden:
 - **Max slew (32):** 24 on SRAM macro inputs: 15 on the data memory (its pins sit on its top edge, far from the cores) and 9 on the instruction memories, worst 1.68 ns against the macro's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. Every path still meets setup and hold at all three corners, with the slews included.
-- **Max capacitance (54):** all on SRAM macro outputs (3 on the data memory, 51 on the instruction memories at the slow corner). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
+- **Max capacitance (55):** all on SRAM macro outputs (55 at the fast corner; at the slow corner 54: 3 on the data memory, 51 on the instruction memories). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
 - **Max fanout (163):** all are clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
 - **Antenna (5 nets):** five Metal3 nets into instruction-memory pins after diode insertion (core 1's memory: `A_ADDR[1]` ratio 1.84, `A_ADDR[4]` 1.62, `B_WEN` 1.45; core 0's: `B_DIN[29]` 1.74, `B_ADDR[2]` 1.24). The Tiny Tapeout precheck passes.
 
