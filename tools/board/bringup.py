@@ -50,15 +50,13 @@ class Bringup:
         return True
 
     def _pop(self, core, n=8):
-        _, b = self.fp.xfer([0x41, core, n], 1 + n)
-        return b[1:1 + b[0]]
+        return self.fp.pop(core, n)
 
     def _read_imem(self, core, addr, n):
-        b = self.fp.xfer([0x03, core, addr >> 8, addr & 0xFF], 4 * n, marker=True)[1]
-        return [(b[4 * i] << 24) | (b[4 * i + 1] << 16) | (b[4 * i + 2] << 8) | b[4 * i + 3] for i in range(n)]
+        return self.fp.read_imem(core, addr, n)
 
     def _status4(self):
-        return self.fp.xfer([0x60], 4)[1]
+        return self.fp.status4()
 
     def _irq_pin(self):
         # uo[7] carries IRQ while CS_N is high, 3-4 clocks after CS_N rises (2 synchroniser flops and

@@ -17,11 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 FILTER = {
-    "crc":   r"test_crc_unit|test_usb_ls",
-    "line":  r"test_usb_ls|test_uart|test_spi|test_serial",
-    "chain": r"test_usb_ls|test_uart|test_spi|test_serial",
-    "host":  r"test_host_fifos|test_host_script|test_selftest",
-    "wp":    r"test_write_protect|test_faults_and_host_owners",
+    "crc":   r"test_crc_unit|test_usb_ls|test_crc_16bit|test_crc_feed",
+    "line":  r"test_usb_ls|test_uart|test_spi|test_serial|test_eth|test_nrzi|test_crc_feed",
+    "chain": r"test_usb_ls|test_uart|test_spi|test_serial|test_chained",
+    "host":  r"test_host_fifos|test_host_script|test_selftest|test_irq",
+    "wp":    r"test_write_protect|test_faults_and_host_owners|test_wp_core1",
 }
 
 # (id, group, file, old text, new text, what the bug is)
@@ -130,7 +130,8 @@ def run_suite(srcdir, testdir, filt, tag):
         env["COCOTB_TEST_FILTER"] = f"'{filt}'"     # the Makefile pastes it into a shell line unquoted
     res = os.path.join(testdir, f"results-{tag}.xml")
     env["COCOTB_RESULTS_FILE"] = res
-    p = subprocess.run(["make", "-B", f"SRC_DIR={srcdir}", f"SIM_BUILD=sim_build/{tag}"],
+    mods = "test,test_verif" if os.path.exists(os.path.join(testdir, "test_verif.py")) else "test"
+    p = subprocess.run(["make", "-B", f"SRC_DIR={srcdir}", f"SIM_BUILD=sim_build/{tag}", f"COCOTB_TEST_MODULES={mods}"],
                        cwd=testdir, env=env, capture_output=True, text=True, timeout=3600)
     out = p.stdout + p.stderr
     m = re.search(r"TESTS=(\d+) PASS=(\d+) FAIL=(\d+)", out)
@@ -139,7 +140,7 @@ def run_suite(srcdir, testdir, filt, tag):
         return None, "did not build or run (log kept)"
     t, ok, fail = map(int, m.groups())
     if fail:
-        names = re.findall(r"test\.(test_\w+)\s+FAIL", out)
+        names = re.findall(r"test(?:_verif)?\.(test_\w+)\s+FAIL", out)
         return True, "failed: " + ", ".join(names[:4]) + (" ..." if len(names) > 4 else "")
     if t == 0:
         return None, "no tests ran"
