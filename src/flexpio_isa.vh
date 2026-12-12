@@ -14,9 +14,9 @@
 //   [25:23] side-set on every instruction: [25] enable, [24:23] levels of the core's 2 side-set pins
 //   [22:0]  operands. Common register fields: Rd [22:19], Ra [18:15], Rb [14:11].
 //           Branches: cond [22:21], Ra [20:17], Rb/operand [16:9] (Rb [16:13]), target [8:0].
-// Reserved opcodes (deferred instructions and the free range) execute as 1-cycle NOPs.
+// Free opcodes execute as 1-cycle NOPs.
 //
-// Status: B = base (built now), D = deferred (encoding and RTL hook reserved; NOP until built).
+// Status: B = built (every opcode below).
 
 // ---- Pins and serial (00xxxx) ----
 localparam [5:0] OP_NOP     = 6'b000000;  // B
@@ -68,7 +68,7 @@ localparam [5:0] OP_BRQ     = 6'b111000;  // B  BRQ cond, k, t: cond [22:21], k 
 // BRQ conditions (cond [22:21]): host data waiting, room to the host, a message from core k, room to core k
 localparam [1:0] BRQ_HIN = 2'd0, BRQ_HOUT = 2'd1, BRQ_MIN = 2'd2, BRQ_MOUT = 2'd3;
 
-// Free: 001011-001111, 010011, 100100-101111, 111001-111111 (25 opcodes; the D ones above are taken)
+// Free: 001100-001111, 010011, 100100-101111, 111001-111111 (24 opcodes)
 
 // ---- ALU ops (op [3:0] of OP_ALU / OP_ALUI) ----
 localparam [3:0] ALU_ADD  = 4'h0;
@@ -110,4 +110,4 @@ localparam SF_MSB   = 0;            // MSB first
 localparam SF_CLK   = 1;            // drive a clock on the clock pin
 localparam SF_CPOL  = 2;
 localparam SF_CPHA  = 3;
-localparam SF_FIFO  = 4;            // D: host FIFO instead of the register (ignored in the base)
+localparam SF_FIFO  = 4;            // reserved: host FIFO instead of the register (not built; ignored)
