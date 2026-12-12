@@ -91,7 +91,7 @@ Core masks use bit i for core i. `PEEK` bytes: PC is 9 bits (bit 8 in the first 
 | `0x02` | `uo` owners, bits 6:0 | `00` |
 | `0x03` | `uo` free mask, bits 6:0 | `7F` |
 | `0x04`, `0x05` | side-set base pin of core 0, core 1 (pin number 0-23, bits 4:0) | `00` |
-| `0x06` | sticky flags, write 1 to clear: bit 3i memory collision (two writes to one data-memory byte, or two `CSTORE`s into one instruction memory, in one cycle), 3i + 1 pin fault, 3i + 2 write-protect fault of core i; bit 7 `HOST_OVERRUN` | `00` |
+| `0x06` | sticky flags, write 1 to clear: bit 3i memory collision (two writes to one data-memory byte, or two `CSTORE`s into one instruction memory, in one cycle), 3i + 1 pin fault, 3i + 2 write-protect fault of core i; bit 7 `HOST_OVERRUN`. A flag whose event comes in the same clock as the clear stays set | `00` |
 | `0x07` | data-memory write protection: bit 4i + q = 1, core i may write quarter q (q = address bits 10:9, 512 bytes each) | `FF` |
 | `0x08` | `DBG` live view on `uo[6:0]`: bit 7 = core; bits 1:0 = view: 0 off (pins), 1 PC[6:0], 2 {PC[8:7], return-stack depth (3 bits), halted, stalled}, 3 status byte 0 bits 6:0 (as in `PEEK`) | `00` |
 | `0x09` | IRQ on `uo[7]` while CS_N = 1, high while an enabled source is set: bits 1:0 = core 0, 1 `IRQ` flag; bits 3:2 = core 0, 1 core-to-host FIFO holds at least the threshold; bits 7:4 = threshold (0 means 8) | `00` |

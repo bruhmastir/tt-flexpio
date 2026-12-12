@@ -148,6 +148,9 @@ module host #(
 	reg [10:0] n_addr;
 	reg [1:0]  n_wsub;
 	reg        n_tcore, n_rpend, n_marked, take_buf, act_halt, act_run, act_restart, act_cfg_w, act_step;
+	// WRITE_CFG 0x06: the flags to clear (write 1 to clear), the same condition as the other config writes
+	wire [7:0] fl_clr  = (!start && rise && bitn == 3'd7 && act_cfg_w && creg == 8'h06) ? rx_byte : 8'd0;
+	wire [7:0] fl_kept = flags & ~fl_clr;
 	reg        n_imw, n_dmw, ovr, n_h2c, n_pop, clr_irq;
 	reg [31:0] n_imdata;
 	wire [5:0] n_idx = (idx == 6'd63) ? idx : idx + 6'd1;
@@ -384,18 +387,22 @@ module host #(
 			if ((dm_rd && dm_ack) || (im_rd && im_rd_ack[tcore])) r_pend <= 1'b0;
 
 			// sticky flags
+			// A host write of 1s to config 0x06 clears those flags first; an event in the same clock still
+			// sets its flag (2026-12-12; until then the clear won and that event was lost).
+			flags[6] <= fl_kept[6];
+			flags[7] <= fl_kept[7];
 			// (events registered first, timing 2026-12-09: the collision compare sits behind the cores'
 			// address decode; a sticky flag one clock later changes nothing the host can see)
 			ev_coll_q <= ev_collision; ev_fault_q <= ev_pin_fault;
-			flags[0] <= flags[0] | ev_coll_q[0];
-			flags[1] <= flags[1] | ev_fault_q[0];
-			flags[3] <= flags[3] | ev_coll_q[1];
-			flags[4] <= flags[4] | ev_fault_q[1];
+			flags[0] <= fl_kept[0] | ev_coll_q[0];
+			flags[1] <= fl_kept[1] | ev_fault_q[0];
+			flags[3] <= fl_kept[3] | ev_coll_q[1];
+			flags[4] <= fl_kept[4] | ev_fault_q[1];
 			ev_wp_q <= ev_wp_fault;
 			irq_f <= ((byte_in && clr_irq) ? 2'b00 : irq_f) | irq_set;
 			irq   <= |(irq_f & irq_cfg[1:0]) || |(lvl_hit & irq_cfg[3:2]);
-			flags[2] <= flags[2] | ev_wp_q[0];
-			flags[5] <= flags[5] | ev_wp_q[1];
+			flags[2] <= fl_kept[2] | ev_wp_q[0];
+			flags[5] <= fl_kept[5] | ev_wp_q[1];
 
 			if (cs_n) begin
 				bitn <= 3'd0;
@@ -432,7 +439,7 @@ module host #(
 					if (act_cfg_w) case (creg)
 						8'h04: ss_base[4:0] <= rx_byte[4:0];
 						8'h05: ss_base[9:5] <= rx_byte[4:0];
-						8'h06: flags <= flags & ~rx_byte;        // write 1 to clear
+						// 8'h06 (write 1 to clear): fl_clr above
 						8'h07: wprot <= rx_byte;
 						8'h08: dbg_cfg <= rx_byte;
 						8'h09: irq_cfg <= rx_byte;
@@ -446,4 +453,22 @@ module host #(
 		end
 	end
 
+`ifdef FORMAL
+	// formal/host_flags.sby: a registered event always sets its sticky flag in the next clock, even
+	// when the host clears the flags in that clock (2026-12-12 fix); a flag is only cleared on request.
+	reg f_init = 1'b1;
+	always @(posedge clk) f_init <= 1'b0;
+	always @(*) if (f_init) assume (!rst_n);
+	always @(posedge clk) if (!f_init && rst_n && $past(rst_n)) begin
+		if ($past(ev_coll_q[0]))  assert (flags[0]);
+		if ($past(ev_fault_q[0])) assert (flags[1]);
+		if ($past(ev_wp_q[0]))    assert (flags[2]);
+		if ($past(ev_coll_q[1]))  assert (flags[3]);
+		if ($past(ev_fault_q[1])) assert (flags[4]);
+		if ($past(ev_wp_q[1]))    assert (flags[5]);
+		if ($past(flags[5:0] & ~fl_clr[5:0]) != 6'd0)
+			assert ((flags[5:0] & $past(flags[5:0] & ~fl_clr[5:0])) == $past(flags[5:0] & ~fl_clr[5:0]));
+	end
+	always @(posedge clk) cover (!f_init && rst_n && fl_clr[2] && ev_wp_q[0]);
+`endif
 endmodule
