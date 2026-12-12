@@ -124,9 +124,9 @@
   "MAGIC_EXT_ABSTRACT_CELLS": ["RM_IHPSG13_.*"],
   "MAGIC_DRC_USE_GDS": 0,
 
-  "//grt_adjustment": "0.15 instead of the default 0.3 (2026-12-10): with every v3 feature global routing overflowed 2,412 times at 0.3 and 9 at 0.15 (diagnostic bd8f0cd). It is only the global router's reserve; detailed routing uses the real tracks. Revert by deleting this key.",
-  "GRT_ADJUSTMENT": 0.15,
-  "//clock_layers": "Trial (2026-12-11): clock nets on Metal3 and Metal4 only. Run 48714651660 left most of its detailed-routing violations on the main clock route along Metal2 (x 435 um, y 416-573 um), the busiest layer, while Metal4 was 23 % used.",
+  "//grt_adjustment": "0.10 instead of the default 0.3 (2026-12-10, lowered from 0.15 on 2026-12-12): with every v3 feature global routing overflowed 2,412 times at 0.3, 9 at 0.15 and 0 at 0.10 (diagnostic bd8f0cd); the timing pre-decode build routed clean only at 0.10 (run 48835312982). It is only the global router's reserve; detailed routing uses the real tracks. Revert by deleting this key.",
+  "GRT_ADJUSTMENT": 0.10,
+  "//clock_layers": "2026-12-11: clock nets on Metal3 and Metal4 only. Run 48714651660 left most of its detailed-routing violations on the main clock route along Metal2 (x 435 um, y 416-573 um), the busiest layer, while Metal4 was 23 % used. Revert by deleting this key.",
   "RT_CLOCK_MIN_LAYER": "Metal3",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
