@@ -119,8 +119,8 @@ bad:    LOAD  R5, [NBAD]            ; no handshake: the host times out and retri
 rxpkt:  SERMODE PLAIN               ; a new line code resets the NRZI and stuffing state
         SERMODE STUFF, SE0, RESYNC
         LDI   R4, 0
-        WAIT  UIO, 0b10, 0b11       ; idle J first (D- high, D+ low): not the SE0 of the last EOP
-        WAIT  UIO, 0b01, 0b11       ; then K (D+ high, D- low): the first bit of SYNC
+        WAIT  UIO, 0b01, 0b11       ; K (D+ high, D- low): the first bit of SYNC. Both pins, so the
+                                    ; SE0 of the last end of packet (both low) does not match
         IN_S  R1, 1, 8, PAIR 0      ; SYNC (D- data, D+ for SE0)
         IN_S  R2, 1, 8, PAIR 0      ; PID
         SERMODE STUFF, SE0, RESYNC, CRC

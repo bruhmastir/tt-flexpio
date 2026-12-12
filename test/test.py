@@ -2288,3 +2288,83 @@ async def test_usb_ls_control_read(dut):
 
 async def read_counters(h):
     return await h.read_dmem(0x000, 4)
+
+
+# ---- 10BASE-T transmit ------------------------------------------------------------------------
+
+def eth_decode(line, start):
+    """Manchester at 6 clocks per bit from line[start] (states 'TD+TD-'): every bit cell must be
+    3 clocks of the complement of the bit then 3 of the bit, with TD- = not TD+. Returns
+    (bits, index after the last cell)."""
+    bits, t = [], start
+    while t + 6 <= len(line):
+        first, second = line[t:t + 3], line[t + 3:t + 6]
+        if len(set(first)) != 1 or len(set(second)) != 1 or first[0] not in ("01", "10") \
+                or second[0] not in ("01", "10") or first[0] == second[0]:
+            break
+        bits.append(1 if second[0] == "10" else 0)
+        t += 6
+    return bits, t
+
+
+@cocotb.test()
+async def test_eth_10bt_tx(dut):
+    """eth_10bt_tx.asm: 10BASE-T frames from the data memory, Manchester at 10 Mbit/s with TD- the
+    complement of TD+. A receiver model checks every bit cell, no gap from the preamble to the end
+    of the FCS, the preamble and SFD, the bytes, the FCS (CRC-32), TP_IDL (TD+ high 250-450 ns,
+    then idle) and the normal link pulses between frames (100 ns, at the set period). One frame is
+    the 1514-byte maximum, which the 2 KB data memory holds."""
+    import zlib
+    h = await setup(dut)
+    await h.write_dmem(0x000, [0, 0, 2, 0])          # GO = 0, link pulse every 2000 clocks
+    await h.load(0, assemble_file("eth_10bt_tx.asm"))
+    await h.run(1)
+    rng = random.Random(10)
+    mac_dst, mac_src = [0xFF] * 6, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+    frames = [mac_dst + mac_src + [0x08, 0x00] + [rng.randrange(256) for _ in range(46)],
+              mac_dst + mac_src + [0x88, 0xB5] + [rng.randrange(256) for _ in range(1500)]]
+    line = []
+    stop = [False]
+
+    async def rec():
+        while not stop[0]:
+            await ClockCycles(dut.clk, 1)
+            line.append(pad(dut, 0) + pad(dut, 1))
+
+    cocotb.start_soon(rec())
+    await ClockCycles(dut.clk, 5000)                  # link pulses only
+    for n, fr in enumerate(frames):
+        await h.write_dmem(0x010, fr)
+        t0 = len(line)
+        await h.write_dmem(0x000, [len(fr) & 0xFF, len(fr) >> 8])   # GO = length
+        for _ in range(400):
+            await ClockCycles(dut.clk, 500)
+            if await h.read_dmem(0x000, 2) == [0, 0]:
+                break
+        else:
+            raise AssertionError("GO never cleared")
+        await ClockCycles(dut.clk, 3000)
+        start = next(i for i in range(t0, len(line)) if line[i] == "01")   # first half of bit 1
+        bits, end = eth_decode(line, start)
+        want = fr + list(zlib.crc32(bytes(fr)).to_bytes(4, "little"))
+        nbits = 64 + 8 * len(want)
+        assert len(bits) == nbits, (n, len(bits), nbits, line[end:end + 8])
+        got = [sum(bits[i + j] << j for j in range(8)) for i in range(0, nbits, 8)]
+        assert got[:8] == [0x55] * 7 + [0xD5], got[:8]
+        assert got[8:] == want, n
+        tp = 0
+        while line[end + tp] == "10":
+            tp += 1
+        if bits[-1] == 1:                              # the last half-bit was already high
+            tp += 3
+        assert 15 <= tp <= 27, f"TP_IDL {tp} clocks"
+        assert line[end + tp - (3 if bits[-1] else 0)] == "00", line[end + tp - 3:end + tp + 3]
+        dut._log.info(f"frame {n}: {len(fr)} bytes + FCS ok, TP_IDL {tp} clocks")
+    stop[0] = True
+    assert await h.read_dmem(0x004, 2) == [2, 0]
+    # link pulses: 6 clocks of TD+ high between idle, about 2000 clocks apart, outside the frames
+    s = "".join("H" if x == "10" else ("0" if x == "00" else "x") for x in line[:5000])
+    pulses = [m.start() for m in re.finditer(r"0H{6}0", s)]
+    assert len(pulses) >= 2 and "x" not in s, (pulses, s.count("x"))
+    gaps = [b - a for a, b in zip(pulses, pulses[1:])]
+    assert all(1990 <= g <= 2030 for g in gaps), gaps
