@@ -345,7 +345,7 @@ class Chip:
             if cond == 2:
                 take = ok and bool(self.queues[(k, c.n)])
             elif cond == 3:
-                take = not (ok and len(self.queues[(c.n, k)]) >= MBOX_DEPTH)
+                take = ok and len(self.queues[(c.n, k)]) < MBOX_DEPTH   # no queue: never taken
             else:
                 take = False                                     # host FIFOs: not modelled yet
             if take:

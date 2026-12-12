@@ -204,7 +204,7 @@ A core number that does not exist (or the core's own number) makes `SEND`/`RECV`
 | `10` | `LT`: `Ra < B` (unsigned) | `MSG`: a message from core k is waiting |
 | `11` | `GE`: `Ra >= B` (unsigned) | `ROOM`: the queue to core k has room |
 
-`BRQ` ignores k for `HDATA`/`HROOM`. For a core k that does not exist (or the core's own number), `MSG` is never taken and `ROOM` always is.
+`BRQ` ignores k for `HDATA`/`HROOM`. For a core k that does not exist (or the core's own number), neither `MSG` nor `ROOM` is ever taken (there is no queue).
 
 Stepping past address 511 wraps to 0. Every target reaches the whole 512 words.
 

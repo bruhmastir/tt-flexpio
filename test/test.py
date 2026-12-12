@@ -483,7 +483,10 @@ got:    RECV R5, 1
         BRQ HDATA, 0, bad                 ; no host data
         BRQ HROOM, 0, ok                  ; the empty FIFO to the host has room
         JMP bad
-ok:     LDI R6, 1
+ok:     BRQ ROOM, 5, bad                  ; no core 5: no queue, never room
+        BRQ ROOM, 0, bad                  ; nor to itself
+        BRQ MSG, 5, bad
+        LDI R6, 1
 end:    JMP end
 bad:    LDI R6, 99
         JMP bad
