@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs short programs that drive and sample its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C, USB or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> **Status (2026-12-12): v3 is built.** The tapeout branch is `main`: every v3 feature below, routed at 60 MHz with setup slack +1.68 ns at the slow corner and hold slack +0.07 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and the cocotb tests passing on the RTL (55) and on the gate-level netlist (54; the 55th was added after the last build and changes no RTL). The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
+> **Status (2026-12-12): v3 is built.** The tapeout branch is `main`: every v3 feature below, routed at 60 MHz with setup slack +1.68 ns at the slow corner and hold slack +0.07 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and the cocotb tests passing on the RTL (63) and on the gate-level netlist (55 at the last build; the 8 added since change no RTL and run on the netlist at the next build). The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
 
 ## Why v3
 
@@ -110,9 +110,9 @@ The v2 approach carries over to v3:
 - **Pins only.** Every test drives and observes the chip only through its pins, the way the real host does, so the same tests run on the RTL and on the gate-level netlist. In v3 all tests go through one SPI host driver (`test/common`), and `PEEK` replaces the v2 debug view.
 - **Device models.** Tests model the device on the other end (UART receiver and sender at ±2 % baud, SPI slaves in all four modes, an I2C bus with a clock-stretching slave, a USB decoder, an SWD target, 1-Wire and DS18B20 devices, an NEC remote, a WS2812) and check what it sees.
 - **Constrained-random programs** on both cores, compared with a Python model on every register, pin and cycle count; in v3 extended to 16 registers, the immediate branches, `DJNZ`, side-set, `PINOWN` and `CSTORE`.
-- **A verification gate on every build step:** directed tests, a place in the random test, formal properties where the spec asks for them, and a mutation run with every survivor explained. A functional coverage report (instruction x condition x stall, every host command, every memory conflict case) is in progress.
-- **Formal checks** (SymbiYosys, `formal/`, run in CI): the mailbox, the instruction memories (`CSTORE` and host writes forwarded to the fetch), the data memory (no write ever lost and every read correct, with byte merging, same-word read-during-write and host cycle stealing), and the core's control flow.
-- **Mutation testing.** Every test is run against deliberately broken copies of the design and must fail.
+- **A verification gate on every build step:** directed tests, a place in the random test, formal properties where the spec asks for them, and a mutation run with every survivor explained. The functional coverage report ([`verif/coverage.md`](verif/coverage.md), `tools/coverage.py` with the monitor `tools/cov_mon.sv`) counts every instruction per core, ALU operation, branch condition, serial length, line code, chaining and resync case, CRC path, host-FIFO edge case, write-protect and data-memory conflict case: 140 of 140 points, 63 tests.
+- **Formal checks** (SymbiYosys, `formal/`, run in CI): the mailbox, the instruction memories (`CSTORE` and host writes forwarded to the fetch), the data memory (no write ever lost and every read correct, with byte merging, same-word read-during-write and host cycle stealing), the host's sticky flags (a clear never loses an event in the same clock), and the core's control flow.
+- **Mutation testing** (`tools/mutate.py`, [`verif/mutation.md`](verif/mutation.md)): the tests run against deliberately broken copies of the design, and each copy must make a test fail; the few that survive are listed with the reason.
 - **Memories start as X or random** in RTL and gate-level tests, so the load path after reset is really exercised.
 
 ```bash
@@ -135,7 +135,17 @@ v3 as built on `main` (GDS run 48969841504, commit `d0255ce`), 60 MHz, slow corn
 | Standard cells | 25,396 (2,304 flip-flops) |
 | Power | 10.6 mW (typical) |
 | DRC / LVS / precheck | clean / match / pass |
-| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 55 max capacitance (SRAM outputs; 54 at the slow corner), 163 max fanout (clock-tree buffers), 5 antenna nets (instruction-memory pins); explained in the write-up |
+| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 55 max capacitance (SRAM outputs; 54 at the slow corner), 163 max fanout (clock-tree buffers), 5 antenna nets (instruction-memory pins); explained below |
+
+The slacks are from the flow's sign-off STA after routing (OpenROAD `STAPostPNR`: the routed netlist with parasitics extracted from the layout, `.spef`), on three corners. Every check includes the template's 0.25 ns clock uncertainty and a ±5 % timing derate, so the +0.07 ns hold slack is margin on top of those.
+
+**Open warnings.** All are reported by the sign-off tools and none is a timing, DRC or LVS failure:
+- **Max slew (32):** 24 on SRAM macro inputs (15 on the data memory, whose pins sit on its top edge far from the cores, and 9 on the instruction memories), worst 1.68 ns against the macro library's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. The timing analysis uses the real slews, and every path meets setup and hold at all three corners.
+- **Max capacitance (55):** all on SRAM macro outputs. The macro library allows 0.064 pF on its outputs and each output drives several gates; the timing analysis includes the load.
+- **Max fanout (163):** all clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
+- **Antenna (5 nets):** five Metal3 nets into instruction-memory pins (core 1's memory: `A_ADDR[1]`, `A_ADDR[4]`, `B_WEN`; core 0's: `B_DIN[29]`, `B_ADDR[2]`), ratios 1.24-1.84 of the limit after the flow's diode insertion. The macro's LEF gives real gate areas for these pins, so the reports are real (a reliability risk for those SRAM input gates, not a functional one). Branch `v3-ant` tries stronger antenna repair; it goes into `main` only if its full build passes.
+
+**Known assumption: two cores on one data-memory word in the same clock.** When one core reads the word the other core writes in the same clock, `dmem.v` does the read on the writing port, with read and write together, and the reader gets the new word ("write-through"). That is what IHP's behavioural model of the SRAM does, and every simulation and formal check uses that model; IHP's datasheet does not say it, so on silicon it is an assumption. Firmware that does not rely on it never reads a word in the clock the other core writes it: hand buffers over with the mailbox (`SEND`/`RECV`) instead of polling a shared word. Two writes to one word in the same clock do not depend on the macro (they are merged into one write). `test_dmem_cross_read` exercises the case on the RTL and on the gate-level netlist.
 
 Routing needed three flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.15, clock nets on Metal3/Metal4 only, and a 25 µm halo around the SRAM macros. `docs/design-notes.md` has every run.
 
