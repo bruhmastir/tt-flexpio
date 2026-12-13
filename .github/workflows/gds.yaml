@@ -24,6 +24,25 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l
 
+      # Timing at the SRAM macro pins on all corners, plus a bound for the SRAM's -55 C fast
+      # library (tools/sta/macro_pins.tcl). Report only: it never fails the build.
+      - name: SRAM pin timing
+        continue-on-error: true
+        run: |
+          for c in fast typ slow fast_sramtyp; do
+            docker run --rm -e STA_CORNER=$c -v "$GITHUB_WORKSPACE:/w" -v /home/runner/pdk:/home/runner/pdk -w /w \
+              ghcr.io/librelane/librelane:3.1.0.dev3 openroad -no_init -exit tools/sta/macro_pins.tcl 2>&1
+          done | tee sram_pin_timing.rpt
+          { echo '## SRAM pin timing'; echo '```'; cat sram_pin_timing.rpt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: upload SRAM pin timing
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: sram_pin_timing
+          path: sram_pin_timing.rpt
+
   precheck:
     needs: gds
     runs-on: ubuntu-24.04
