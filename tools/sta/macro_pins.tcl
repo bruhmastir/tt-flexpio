@@ -22,6 +22,10 @@ read_liberty $lib/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_$std($c).lib
 foreach m $srams { read_liberty $lib/sg13cmos5l_sram/lib/${m}_$sram($c).lib }
 read_db  $fin/odb/$top.odb
 read_sdc $fin/sdc/$top.sdc
+# The final SDC is written from the place-and-route constraints (src/pnr.sdc), which scale the SRAM
+# hold checks by 1.8 so that hold repair covers this file's fast_sramtyp bound. Undo that here, so
+# these reports use the sign-off constraints (src/signoff.sdc). A no-op if the scale is absent.
+set_timing_derate -cell_check -early 1.0 [get_cells *u_sram]
 read_spef [lindex [glob $fin/spef/nom/*.spef $fin/spef/*.spef] 0]
 
 set cells [get_cells *u_sram]
