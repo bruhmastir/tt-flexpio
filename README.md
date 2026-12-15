@@ -4,7 +4,7 @@
 
 FlexPIO is a small programmable I/O processor for **Tiny Tapeout on IHP 130 nm CMOS5L**, built for the Jane Street [protocol-emulator ASIC challenge](https://blog.janestreet.com/protocol-emulator-asic-competition/). Instead of hard-wiring one protocol, the chip runs short programs that drive and sample its pins with cycle-exact timing, so the same silicon can speak UART, SPI, I2C, USB or a custom protocol, chosen **after fabrication** by loading a different program.
 
-> **Status (2026-12-13): v3 is built.** The tapeout branch is `main`: every v3 feature below, routed at 60 MHz with setup slack +1.68 ns at the slow corner and hold slack +0.07 ns at the fast corner, DRC and LVS clean, Tiny Tapeout precheck passed, and the cocotb tests passing on the RTL (63) and on the gate-level netlist (63). The open physical warnings (max slew, max capacitance, max fanout, antenna) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
+> **Status (2026-12-15): v3 is built.** The tapeout branch is `main`: every v3 feature below, routed at 60 MHz with setup slack +1.51 ns at the slow corner and hold slack +0.11 ns at the fast corner, DRC and LVS clean, no antenna violations, Tiny Tapeout precheck passed, and the cocotb tests passing on the RTL (63) and on the gate-level netlist (63). The open physical warnings (max slew, max capacitance, max fanout) are listed under [Hardening](#hardening). v2 (tag `v2-dual-core`) is the previous design: two cores sharing a 512 x 16 SRAM, GDS at 60 MHz with +4.5 ns setup slack.
 
 ## Why v3
 
@@ -126,28 +126,28 @@ make GATES=yes       # cocotb tests on the gate-level netlist (needs the netlist
 
 The GitHub Actions `gds` workflow builds the chip on every push.
 
-v3 as built on `main` (GDS run 49089385232, commit `31d95cf`), 60 MHz, slow corner 1.08 V / 125 °C for setup and fast corner for hold:
+v3 as built on `main` (GDS run 49400241905, commit `257c558`), 60 MHz, slow corner 1.08 V / 125 °C for setup and fast corner for hold:
 
 | | Value |
 |---|---|
-| Worst setup / hold slack | +1.68 ns / +0.07 ns, no violations at any corner |
-| Utilisation | 67.7 % with the three SRAM macros, 48.0 % standard cells |
-| Standard cells | 25,418 (2,304 flip-flops) |
-| Power | 10.6 mW (typical) |
+| Worst setup / hold slack | +1.51 ns / +0.11 ns, no violations at any corner |
+| Utilisation | 68.1 % with the three SRAM macros, 48.8 % standard cells |
+| Standard cells | 25,688 (2,304 flip-flops) |
+| Power | 10.5 mW (typical) |
 | DRC / LVS / precheck | clean / match / pass |
-| Open warnings | 32 max slew (24 on SRAM inputs, 8 on two internal nets), 56 max capacitance (SRAM outputs), 166 max fanout (clock-tree buffers), 2 antenna nets (instruction-memory pins); explained below |
+| Open warnings | 20 max slew (18 on SRAM inputs, 2 on one internal net), 16 max capacitance (SRAM outputs), 152 max fanout (clock-tree buffers); explained below. Antenna: 0 |
 
-The slacks are from the flow's sign-off STA after routing (OpenROAD `STAPostPNR`: the routed netlist with parasitics extracted from the layout, `.spef`), on three corners. Every check includes the template's 0.25 ns clock uncertainty and a ±5 % timing derate, so the +0.07 ns hold slack is margin on top of those. The PDK has the SRAM's fast library only at -55 °C, used for the -40 °C fast corner; `tools/sta/macro_pins.tcl` (a report-only step of every GDS build) bounds that with the SRAM's typical library, whose hold requirements are larger: hold into the SRAM pins is +0.215 ns at the fast corner and still +0.009 ns in that bound.
+The slacks are from the flow's sign-off STA after routing (OpenROAD `STAPostPNR`: the routed netlist with parasitics extracted from the layout, `.spef`), on three corners. Every check includes the template's 0.25 ns clock uncertainty and a ±5 % timing derate, so the +0.11 ns hold slack is margin on top of those. The PDK has the SRAM's fast library only at -55 °C, used for the -40 °C fast corner; `tools/sta/macro_pins.tcl` (a report-only step of every GDS build) bounds that with the SRAM's typical library, whose hold requirements are larger: hold into the SRAM pins is +0.258 ns at the fast corner and +0.151 ns in that bound. Place and route reads `src/pnr.sdc`, which scales the SRAM hold checks by 1.8 so that hold repair covers that bound too; sign-off reads `src/signoff.sdc`, LibreLane's generic constraints unchanged.
 
 **Open warnings.** All are reported by the sign-off tools and none is a timing, DRC or LVS failure:
-- **Max slew (32):** 24 on SRAM macro inputs (15 on the data memory, whose pins sit on its top edge far from the cores, and 9 on the instruction memories), worst 1.68 ns against the macro library's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. The timing analysis uses the real slews, and every path meets setup and hold at all three corners.
-- **Max capacitance (56):** all on SRAM macro outputs. The macro library allows 0.064 pF on its outputs and each output drives several gates; the timing analysis includes the load.
-- **Max fanout (166):** all clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
-- **Antenna (2 nets):** two Metal3 nets into core 0's instruction-memory pins `B_DIN[19]` and `B_DIN[29]`, ratios 1.82 and 1.72 of the limit after diode insertion and antenna repair (10 iterations, 30 % margin; there were 5 nets with the flow's defaults). The macro's LEF gives real gate areas for these pins, so the reports are real. Port B is the instruction memory's only write port (the host's program loads and `CSTORE`; port A only fetches), so the risk is a damaged input gate on write-data bits 19 and 29 of core 0's program memory: a reliability risk, not a functional one in simulation. Core 1's memory is not affected: a single-core program can be loaded into core 1 instead. Branch `v3-pindiode` tries a diode placed right at those two pins; it goes into `main` only if its full build passes.
+- **Max slew (20):** 18 on SRAM macro inputs (12 on the data memory, whose pins sit on its top edge far from the cores, and 6 on core 1's instruction memory), worst 1.84 ns against the macro library's 0.595 ns limit; and 2 pins on one internal net at up to 2.89 ns against the cells' 2.51 ns. The timing analysis uses the real slews, and every path meets setup and hold at all three corners.
+- **Max capacitance (16):** all on SRAM macro outputs. The macro library allows 0.064 pF on its outputs and each output drives several gates; the timing analysis includes the load.
+- **Max fanout (152):** all clock-tree buffers, the leaf buffers driving 10-19 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
+- **Antenna: none.** Two Metal3 nets into core 0's instruction-memory pins `B_DIN[19]` and `B_DIN[29]` (port B, its only write port: the host's program loads and `CSTORE`) stayed at 1.82 and 1.72 of the limit after diode insertion and antenna repair (run 49089385232): the keep-out over the gap above that memory had no cell rows, so the repair's diodes sat far away. The keep-out now starts two cell rows higher, and a flow step (`librelane_plugin_pin_diodes.py`, `odb_pin_diodes.py`, config `PIN_DIODES`) puts an antenna diode on each of those nets right above its pin before antenna repair.
 
 **Known assumption: two cores on one data-memory word in the same clock.** When one core reads the word the other core writes in the same clock, `dmem.v` does the read on the writing port, with read and write together, and the reader gets the new word ("write-through"). That is what IHP's behavioural model of the SRAM does, and every simulation and formal check uses that model; IHP's datasheet does not say it, so on silicon it is an assumption. Firmware that does not rely on it never reads a word in the clock the other core writes it: hand buffers over with the mailbox (`SEND`/`RECV`) instead of polling a shared word. Two writes to one word in the same clock do not depend on the macro (they are merged into one write). `test_dmem_cross_read` exercises the case on the RTL and on the gate-level netlist.
 
-Routing needed four flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.15, clock nets on Metal3/Metal4 only, a 25 µm halo around the SRAM macros, and stronger antenna repair. OpenROAD runs on 4 threads. `docs/design-notes.md` has every run.
+Routing needed four flow settings, each commented and reversible in `src/config.json`: the global router's reserve lowered from 0.3 to 0.15, clock nets on Metal3/Metal4 only, a 25 µm halo around the SRAM macros, and stronger antenna repair (plus the two pin diodes above). OpenROAD runs on 4 threads. `docs/design-notes.md` has every run.
 
 History up to v2, all at 60 MHz, slack at the slow corner (1.08 V, 125 °C):
 
