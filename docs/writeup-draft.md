@@ -134,38 +134,64 @@ The cocotb tests run on the routed netlist (with the SRAM's behavioural model) i
 
 ## 5. Physical design
 
-| | v3 (tapeout candidate) | v2 (`2953161`) |
+| | v3 (`main`, build `257c558`, GDS run 49400241905) | v2 (`2953161`) |
 |---|---|---|
-| Area | 8x4 tiles, 67.7 % utilisation with the macros, 48.0 % standard cells | 8x4 tiles, 17.3 % |
-| Memory | three IHP dual-port SRAM macros: 512 x 32 per core, 1024 x 16 shared data memory | one 512 x 16 |
-| Standard cells | 25,396 (2,304 flip-flops) | 8,477 |
+| Area | 8x4 tiles, 68.1 % utilisation with the macros, 48.8 % standard cells | 8x4 tiles, 17.3 % |
+| Memory | three IHP dual-port SRAM macros: 512 x 32 per core, 1024 x 16 shared data memory (2 KB) | one 512 x 16 |
+| Standard cells | 25,688 (2,304 flip-flops) | 8,477 |
 | Clock | 60 MHz (16.7 ns) | 60 MHz |
-| Worst setup slack (slow corner, 1.08 V, 125 °C) | +1.68 ns | +4.47 ns |
-| Worst hold slack (fast corner) | +0.07 ns | +0.06 ns |
-| Power | 10.6 mW | 6.4 mW |
-| DRC / LVS / precheck | clean / match / pass | clean / match / pass |
-| Open warnings | 32 max slew, 55 max capacitance, 163 max fanout, 5 antenna nets | |
+| Worst setup slack (slow corner, 1.08 V, 125 °C) | +1.51 ns | +4.47 ns |
+| Worst hold slack (fast corner) | +0.11 ns | +0.06 ns |
+| Power (typical) | 10.5 mW | 6.4 mW |
+| DRC / LVS / antenna / precheck | clean / match / 0 nets / pass | clean / match / — / pass |
+| Open warnings | 20 max slew, 16 max capacitance, 152 max fanout | |
+
+The slacks come from the flow's sign-off timing analysis after routing, which uses the routed netlist and the parasitics extracted from the layout, at three corners. Every check includes the template's 0.25 ns clock uncertainty and a ±5 % derate. `main`'s later commits change only docs and config comments; GDS run 49674804491 on `e9a4315` rebuilt the same layout with the same numbers.
 
 The open warnings are reported, not hidden:
-- **Max slew (32):** 24 on SRAM macro inputs: 15 on the data memory (its pins sit on its top edge, far from the cores) and 9 on the instruction memories, worst 1.68 ns against the macro's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. Every path still meets setup and hold at all three corners, with the slews included.
-- **Max capacitance (55):** all on SRAM macro outputs (55 at the fast corner; at the slow corner 54: 3 on the data memory, 51 on the instruction memories). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
-- **Max fanout (163):** all are clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
-- **Antenna (5 nets):** five Metal3 nets into instruction-memory pins after diode insertion (core 1's memory: `A_ADDR[1]` ratio 1.84, `A_ADDR[4]` 1.62, `B_WEN` 1.45; core 0's: `B_DIN[29]` 1.74, `B_ADDR[2]` 1.24). The Tiny Tapeout precheck passes.
+- **Max slew (20):**
+  - 18 are on SRAM macro inputs. 12 are on the data memory, whose pins sit on its top edge, far from the cores. The other 6 are on core 1's instruction memory. The worst is 1.84 ns, against the macro library's 0.595 ns limit.
+  - 2 are pins on one internal net, at up to 2.89 ns against the cells' 2.51 ns.
+  - The timing analysis uses the real slews, and every path meets setup and hold at all three corners.
+- **Max capacitance (16):** all on SRAM macro outputs. The library allows only 0.064 pF there, and each output drives several gates. The timing analysis includes the load.
+- **Max fanout (152):** all are clock-tree leaf buffers, driving 10-19 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
 
-Routing all of v3 took three flow settings, each commented and reversible in `src/config.json`:
-- The global router keeps a reserve on every layer (default 30 %). With every v3 feature, global routing overflowed 2,412 times at 30 %, 9 at 15 % and 0 at 10 %, and most of the overflow was short nets above the data memory being forced across the macro. The tapeout build uses 15 %. Detailed routing still uses the real tracks, and DRC is clean.
-- Clock nets on Metal3/Metal4 only: the main clock route had been running along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
-- A 25 µm halo around the SRAM macros, which keeps cells away from the macros' pin edges.
-- A trial RTL change, pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction (about one flop and 32 multiplexers per core), moved setup slack from +1.50 to +2.35 ns (run 48835312982). It needed the 10 % reserve, and with the later RTL fixes its single-threaded detailed routing ran past GitHub's 6 h job limit three times, so the tapeout build leaves it out (+1.68 ns).
+### Floorplan
+The three macros take about a third of the die, and in one row they would be wider than it. That made the floorplan v3's riskiest part, so it was the first build (step 0). The two instruction memories went along the bottom. The data memory took four placements before routing closed: top centre, top left above core 0's memory, top centre again for the 2 KB version, and finally top right above core 1's memory. Each placement left a narrow gap between macros, which cells could fill but not route out of. A keep-out over that gap fixed it. The power stripes are extended around the macros with the project's own `odb_sram_stripes.py`, adapted from v2.
 
-The timing story is worth telling.
-- The first run met timing at 50 MHz but showed that paths ending at output pins would fail at 60 MHz (TT assumes 4 ns of external delay). Registering the outputs fixed that.
-- v1 kept its program in flip-flops (2,048 of its 2,293 flops). v2 moved to an SRAM macro: four times the memory for less area, but the macro's slow read output landed on the decode path.
-- An instruction register with registered decode flags took the SRAM output off the execute path; slack went from −0.02 ns (first SRAM run, `eb2e806`) to +5.25 ns (`9497cf7`), and stayed between +3.9 and +5.3 ns as v2's later features were added.
-- Hold margin: raising the flow's hold margin padded a path that the setup-critical next-PC path also uses, so the margin was tuned by hand (design notes, step 9-10).
-- v3's riskiest part is physical: three SRAM macros in two rows, with power stripes extended around them, leaving a band about 270 µm tall for logic under the I/O pins. It is checked first (build step 0), together with an early timing run of the `LOAD` path.
+### Routing
+Routing needed four flow settings, each commented and reversible in `src/config.json`:
+- **Global-router reserve 0.15 instead of 0.3.** With every v3 feature, global routing overflowed 2,412 times at 0.3, 9 at 0.15 and 0 at 0.10. Most of the overflow was short nets above the data memory being forced across the macro. Detailed routing still uses the real tracks, and DRC is clean. 0.10 was rejected: its detailed routing ran past GitHub's 6-hour job limit.
+- **Clock nets on Metal3/Metal4 only.** The main clock route had run along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
+- **A 25 µm halo around the SRAM macros**, which keeps cells away from the macros' pin edges.
+- **Stronger antenna repair** (10 iterations, 30 % margin), described below.
 
-**[you]** What each fix bought, in your own words.
+Until 2026-12-12 OpenROAD ran on one thread (the thread count was unset). The build now uses 4 threads: each detailed-routing pass is about 30 % faster, and the same design's GDS job went from about 6 h 45 min to 2 h 40 min with identical results.
+
+### Antennas: 5, then 2, then 0
+An antenna violation is a long wire, built up during manufacturing, that is connected only to a transistor gate and can collect enough charge to damage it. The SRAM macros' input pins are such gates.
+- **5 nets:** the first full v3 builds left five Metal3 nets into instruction-memory pins over the limit (ratios 1.24 to 1.84), even after diode insertion.
+- **2 nets:** with 10 antenna-repair iterations and a 30 % margin, two nets were left: `B_DIN[19]` and `B_DIN[29]` of core 0's instruction memory, at 1.82 and 1.72. The keep-out over the gap above that memory had no cell rows, so the repair could only place its diodes far from the pins.
+- **0 nets:**
+  - The keep-out now starts two cell rows higher (y 257.04), leaving a strip of rows right above the memory.
+  - A project flow step (`librelane_plugin_pin_diodes.py`, `odb_pin_diodes.py`, config `PIN_DIODES`) puts one antenna diode on each of those two nets, just above its pin, before antenna repair runs.
+  - Both the net names and the keep-out's edge fit this exact layout. After any RTL or floorplan change, the antenna count has to be checked again.
+
+### Hold margin and the SRAM bound
+The PDK has the SRAM's fast-corner library only at -55 °C, and the flow uses it for the -40 °C corner. A report-only step in every GDS build (`tools/sta/macro_pins.tcl`) bounds this with the SRAM's typical library, whose hold requirements are larger. Hold into the SRAM pins is +0.258 ns at the fast corner and +0.151 ns in that bound.
+
+Two ways to buy hold margin were tried:
+- **Raising the flow-wide hold margin from 0.1 to 0.2:** hold went from +0.07 to +0.13 ns, but setup fell from +1.68 to +0.93 ns, because the repair pads paths that the setup-critical ones share. It was not adopted.
+- **Splitting the timing constraints, which was adopted:** place and route reads `src/pnr.sdc`, which scales only the SRAM hold checks by 1.8, so hold repair also covers the typical-library bound. Sign-off reads `src/signoff.sdc`, LibreLane's generic constraints unchanged. One side effect: the SDC a build writes out comes from place and route. STA re-run from it shows slightly smaller, pessimistic hold slack at the SRAM pins than sign-off does.
+
+### Setup slack, from v1 to v3
+- **v1** met timing at 50 MHz, but paths ending at output pins would fail at 60 MHz, because Tiny Tapeout assumes 4 ns of external delay. Registering the outputs fixed that.
+- **v1** kept its program in flip-flops (2,048 of its 2,293 flops). **v2** moved it to an SRAM macro: four times the memory for less area. The macro's slow read output then landed on the decode path.
+- **An instruction register with registered decode flags** took the SRAM output off the execute path. Slack went from -0.02 ns (first SRAM run, `eb2e806`) to +5.25 ns (`9497cf7`), and stayed between +3.9 and +5.3 ns as v2's features were added.
+- **v2 hold:** raising the flow's hold margin padded a path that the setup-critical next-PC path also uses, so the margin was tuned by hand.
+- **v3** doubled the instruction width, added the host port, the shared data memory, the CRC unit and the line-coding helpers. That brought setup slack to +1.50 ns on the first complete build.
+  - A trial RTL change pre-decoded the register-file read addresses and the ALU immediate select from the fetched instruction. That reached +2.35 ns, but only routed with the 0.10 reserve, and its detailed routing then stalled near 100 violations past the 6-hour limit. The tapeout build leaves it out.
+  - The final build is at +1.51 ns, short of the project's own +3 ns target. It meets the 60 MHz clock, with 0.25 ns of uncertainty and a 5 % derate already included.
 
 ## 6. Limits and future work
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
@@ -174,7 +200,7 @@ The timing story is worth telling.
 - The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
 - More cores: the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number and the RTL is parameterised by `NUM_CORES`; the limit is area (one 512 x 32 SRAM per core).
 - Stretch goals: a low-speed USB device answering a full control transfer (GET_DESCRIPTOR) and 10BASE-T transmit (up to 1514-byte frames from the 2 KB data memory, FCS by the CRC unit, link pulses) are shown in simulation against host and receiver models. Not done: 10BASE-T receive, and USB enumeration on a real PC. 10BASE-T on silicon also needs a ±100 ppm clock, which depends on the board's clock source.
-- Not yet tried on hardware.
+- Not yet tried on hardware: the board bring-up script (`tools/board/bringup.py`) has run only in simulation.
 - Same-word read-during-write in the data memory relies on the SRAM returning the newly written word when a port reads and writes together. The IHP behavioural model does this, and every simulation and formal check uses that model, but no datasheet statement was found: it is an assumption about the silicon. If it is wrong, only a core reading the exact word the other core writes in the same cycle is affected.
 
 ## 7. Use of AI tools
