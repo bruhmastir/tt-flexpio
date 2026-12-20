@@ -182,4 +182,4 @@ Gemini helped with concepts and scaffolding for an earlier design, before the IS
 - **Flow and physical design, tests, formal checks, example programs, tools and docs** (including this README and the write-up): written by Claude.
 - **Decisions:** I set the goals and made the architecture decisions (the 18 v3 decisions and the earlier ones in [`docs/design-notes.md`](docs/design-notes.md)) and approved what reached the tapeout branch; Claude proposed options. A separate Claude session reviewed the design against the challenge rules.
 
-Each contribution is dated in the "AI-use record" in [`docs/design-notes.md`](docs/design-notes.md); `docs/writeup-draft.md` section 7 has the full breakdown.
+Each contribution is dated in the "AI-use record" in [`docs/design-notes.md`](docs/design-notes.md); [`docs/writeup.md`](docs/writeup.md) section 7 has the full breakdown.
