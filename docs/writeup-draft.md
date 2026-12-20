@@ -1,19 +1,20 @@
-# FlexPIO write-up (DRAFT)
+# FlexPIO write-up
 
-> Draft written by Claude from the design notes, for the user to rewrite in their own words.
-> Sections marked **[you]** need your own experience or opinion; nobody else can write them.
-> Updated 2026-12-07 to follow the v3 spec (32-bit ISA, host port, per-core instruction SRAM, shared data memory). **v3 is not built yet**: sections 2 and 3 describe the v3 target, while the verification and physical-design numbers are still v2's (GDS run on `2953161`). Update them after the final v3 run. If v2 is submitted instead (checkpoint 2027-01-04), use the v2 version of this draft on the `dual-core` branch.
+> How this document was written: drafted by Claude (Claude Code) at the user's request, from the project record: `docs/design-notes.md` (the decision lists, the build log and the AI-use record), the review rounds and the git history. Section 7 says who did what. Numbers are from the tapeout build: GDS run 49400241905 on commit `257c558`, which `main` contains.
 
 ## 1. The idea
 
 Most protocol chips hard-wire one protocol. FlexPIO hard-wires **timing and pins** instead, and leaves the protocol to software.
 It is a small processor with two cores whose only job is to move pins at exact clock cycles. A short program decides whether the chip is a UART,
-an SPI master, an I2C master or target, a USB transmitter, an infrared decoder, or something nobody has thought of yet. The host loads programs and data through an SPI host port after fabrication, while the cores run: a core's protocol can be swapped without stopping the other core, and a payload can be handed to a running program without reloading anything.
+an SPI master, an I2C master, a USB device, a 10BASE-T transmitter, an infrared decoder, or something nobody has thought of yet. The host loads programs and data through an SPI host port after fabrication, while the cores run: a core's protocol can be swapped without stopping the other core, and a payload can be handed to a running program without reloading anything.
 
-The judging puts flexibility first, so the design question was not "how do I build a good UART" but
+The judging puts flexibility first, so the design question was not "how do we build a good UART" but
 "what is the smallest set of instructions that makes every protocol easy?"
 
-**[you]** Why you chose this approach, and what you considered first (the earlier Gemini-era design, the ISA rewrite).
+**Why this approach.** The alternative was the usual one: a set of hard-wired protocol blocks (UART, SPI, I2C) behind a register interface. That shows the required protocols quickly but makes every further protocol a new block, so it scores poorly on the first judging criterion. We chose the opposite split: one piece of protocol-flavoured hardware, a serial shifter that every byte-oriented protocol needs at speed, and everything else (framing, chip-select, ACKs, open-drain buses, turnarounds) in firmware with exact cycle timing. The record of how we got there:
+- An earlier design was worked out with Gemini's help for concepts and scaffolding (before 2026-10-31). It was replaced by a rewrite around a new 16-bit ISA (2026-10-31 to 11-02), designed in a shared instruction sheet; that rewrite became v1, a single core with its program in flip-flops.
+- v2 (2026-12-03 to 12-06) added a second core, the mailboxes between the cores, a two-stage pipeline and an SRAM for programs.
+- A judge-style review of v2 against the challenge rules (2026-12-07) found that programs could use only 8 of the 24 pins, the host could not move data without halting a core or reloading a program, the 16-bit words had no room for an immediate branch target, and the design used about 16 % of the area. v3 answers each point: 32-bit instructions, a host port, one instruction SRAM per core and a separate 2 KB data memory. The 18 decisions behind v3 are listed in `docs/design-notes.md`; v2 stays tagged (`v2-dual-core`) as the fallback.
 
 ## 2. Architecture
 
@@ -22,7 +23,7 @@ The judging puts flexibility first, so the design question was not "how do I bui
   - Per core: 16 x 16-bit registers (`R0` reads 0), a 16-bit ALU (`ADD SUB AND OR XOR`, shifts and rotates by 0-15, `NOT SWAP BREV BREVB PAR`, register or 11-bit immediate operand), `LDI` with a 16-bit constant, 4-deep return stack, serial unit.
 - **Cycle-exact timing:**
   - One instruction per clock. Every jump-type instruction takes exactly 2 clocks, **taken or not**, so timing never depends on data. Both sides of a branch cost the same, and a program can count its timing exactly.
-  - Branches carry a 9-bit target: `BR` (register or immediate compare), `BRBIT`, `DJNZ`. In v2 a conditional jump needed an `LDI` of the target and a register.
+  - Branches carry a 9-bit target: `BR` (register or immediate compare), `BRBIT`, `DJNZ`, `BRQ` (a queue condition), and `JMPR` jumps through a table. In v2 a conditional jump needed an `LDI` of the target and a register.
   - `DELAY` (1-65536 cycles) and `WAIT` (stall until the pins match a register or immediate pattern, optionally giving up after a number of bit periods).
   - Pipeline: the SRAM registers the fetch address, an instruction register holds the word and its decoded control flags, then execute. There is no branch prediction, because it would make timing depend on history.
 - **Side-set:** every instruction can also set 2 consecutive pins in the same cycle (SPI SCK + CS, I2C SCL + SDA, USB D+/D-, SWD SWCLK + SWDIO).
@@ -32,11 +33,10 @@ The judging puts flexibility first, so the design question was not "how do I bui
 - **Pins:** 20 pins for programs, in three 8-bit groups (`uio` bidirectional, `uo` outputs, `ui` inputs).
   - `OUT_I` gives every selected pin its own immediate bit; the mode decides what the core's other pins do: hold, drive 0, or release. "Release" makes open-drain buses possible without special hardware.
   - Every pin is free after reset or owned by one core. `PINOWN` claims free pins and frees the core's own; nothing moves automatically. Writes to pins a core does not own are skipped and set a sticky fault flag.
-- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-16 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit), LSB or MSB first, with an optional clock on any pin in SPI modes 0-3.
-- **Host port:** an SPI target on 4 pins replaces v2's pin loader and debug view. It loads both memories, writes config, halts, runs and restarts each core, and reads a core's PC and registers (`PEEK`) and the data memory. The host never stalls a core: where it shares a port with a core, the core wins, and reads report with wait bytes when the data is ready.
-- **Deferred, but encoded now:** `READ_IMEM`, a `DBG` view, host FIFOs, `STEP`, `IRQ`, `JMPR`, `BRQ` and data-memory write protection each have their opcode or command, config register and RTL hook reserved, so adding one later fills it in without re-encoding.
-- **Helpers, also reserved now:** a CRC unit per core (CRC5 to CRC32, optionally fed by every serial bit) and line coding in the serial unit (NRZI, bit stuffing, Manchester, differential output, gapless chaining). They are what make the stretch goals reachable: low-speed USB receive and 10BASE-T Ethernet.
-- **Why 16-bit registers:** **[you]** (for example: `RATE`, `DELAY`-style counts, CRC16 and 16-bit transfers each fit one register, `CSTORE` needs two registers instead of four, and one register addresses all of data memory).
+- **Serial unit:** the one piece of protocol-flavoured hardware. It shifts 1-16 bits in or out at a programmable rate (`RATE`, 1-65536 clocks per bit), LSB or MSB first, with an optional clock on any pin in SPI modes 0-3. `SERMODE` adds line coding: NRZI, bit stuffing, Manchester, a differential output pair, SE0 (end-of-packet) detection, gapless chaining of transfers, and `RESYNC`, which restarts the bit period on every edge so a receiver follows the sender's clock.
+- **CRC unit, one per core:** any CRC from 5 to 32 bits (`CRCCFG` sets polynomial, width, start value and bit order), shifted by an instruction or fed by every serial bit, skipping stuffed bits.
+- **Host port:** an SPI target on 4 pins replaces v2's pin loader and debug view. It loads and reads back both instruction memories (`READ_IMEM`), reads and writes the data memory and the config registers, halts, single-steps (`STEP`), runs and restarts each core, and reads a core's PC and registers (`PEEK`, `DBG`). Each core also has an 8-byte FIFO from the host and one to the host (`PULL`, `PUSH`, `FSTAT`) and an `IRQ` flag. The host never stalls a core: where it shares a port with a core, the core wins, and reads report with wait bytes when the data is ready.
+- **Why 16-bit registers:** v1 and v2 had 8-bit registers, matching the 8-pin groups. The v3 review (decision 15, 2026-12-07) widened them, because nearly every v3 feature wanted 16 bits: `RATE` and `DELAY`-style counts up to 65536 fit one register, so do CRC16 and 16-bit serial transfers, mailbox messages and `WAIT` timeouts; one register addresses the whole data memory; and `CSTORE` writes a 32-bit word from two registers, which removed a fourth register-file read port (about 300 cells per core). Pins stay in 8-bit groups and use a register's low byte.
 
 ### Design decisions worth explaining
 
@@ -45,63 +45,91 @@ The judging puts flexibility first, so the design question was not "how do I bui
 | Hardware shift, firmware framing | Start/stop bits, chip-select and ACK handling stay in software, so any framing works | A program has a few more instructions |
 | Jumps always 2 cycles | Timing never depends on data or history | A not-taken branch costs a wasted cycle |
 | Second core instead of full-duplex hardware | Any pair of protocols runs at once (UART RX + TX, USB line coder + packet builder) | Area; a mailbox protocol between programs |
-| Memory controller never stalls | One core's timing can't depend on the other's program | Forwarding logic for read-during-write; a dropped write instead of a wait |
+| Memories never stall a core | One core's timing can't depend on the other's program | A same-word read during the other core's write is moved to the writing port; host writes wait for a free port, and a host write still waiting when the next one completes is dropped and flagged (`HOST_OVERRUN`) |
 | `IN_S` samples mid-bit | Correct for UART and for SPI mode 0 at once | Needs N ≥ 6 for receive (sync lag) |
 | I2C, 1-Wire, SWD, PS/2, USB in firmware | Open-drain plus `WAIT` covers them; saves area and timing | Slower than dedicated hardware |
 | `IN_S` clocks the pin below the data pin, `OUT_S` the pin above | Gives standard 4-wire SPI (MOSI, SCK, MISO share one clock) | 3-wire SPI needs two pins tied together |
 | Start halted after reset | SRAM powers up random | Host must load before running, which it would anyway |
-| Host port on 4 fixed pins (v3) | Programs keep the other 20 pins, and the host can load and read while cores run | SCK limited to f_clk / 6, since no logic is clocked by SCK |
-| One instruction SRAM per core (v3) | Port B takes host and `CSTORE` writes without costing a fetch | Area: two macros instead of one shared one |
-| Pins free after reset, no automatic takeover (v3) | Halting a core to debug it never moves its pins; a running core never loses one | Programs claim pins with `PINOWN` (or the host assigns them) |
-| Write buffers in the data memory (v3) | A read during the other core's write to the same word must return defined bytes | Two entries per port and a formal proof |
-| Registered outputs and decode | The output-pin and memory-read paths failed at 60 MHz in early runs | One cycle of latency on pins and debug view |
+| Host port on 4 fixed pins | Programs keep the other 20 pins, and the host can load and read while cores run | SCK limited to f_clk / 6, since no logic is clocked by SCK |
+| One instruction SRAM per core | Port B takes host and `CSTORE` writes without costing a fetch | Area: two macros instead of one shared one |
+| Pins free after reset, no automatic takeover | Halting a core to debug it never moves its pins; a running core never loses one | Programs claim pins with `PINOWN` (or the host assigns them) |
+| Same-word read-during-write done on the writing port ("write-through") | A core reading the word the other core writes in that clock gets the new word, with no extra buffers | Relies on the SRAM returning the written word when one port reads and writes together: IHP's behavioural model does, the datasheet does not say (section 6) |
+| Registered outputs and decode | The output-pin and memory-read paths failed at 60 MHz in early runs | One cycle of latency on pins |
 
-**[you]** A decision you changed your mind on, and why (for example flip-flop memory vs SRAM, the pipeline, or the 16-bit ISA that became 32-bit in v3).
+**Decisions we changed.** The record shows several decisions reversed once the evidence came in:
+- **Program memory in flip-flops, then SRAM.** v1 kept its program in flip-flops: 2,048 of its 2,293 flops. v2 moved to an IHP SRAM macro, four times the memory for less area. The cost showed up in the first SRAM run: the macro's slow read output landed on the decode path and setup failed by 0.02 ns. The fix was another pipeline stage (an instruction register with registered decode flags), which brought setup to +5.25 ns.
+- **16-bit instructions, then 32-bit.** The 16-bit ISA had no room for a branch target inside a conditional branch, a value per pin in `OUT_I`, or side-set. Rather than squeeze them in, v3 doubled the word; the instruction SRAMs became 512 x 32.
+- **8-bit registers, then 16-bit** (above).
+- **1 KB data memory, then 2 KB.** The v3 spec had a 512 x 16 data memory. The memory size became a parameter (2026-12-07), a 2 KB trial was routed next to it, and the 2 KB build became the base on 2026-12-09. A 1514-byte Ethernet frame needs it. It cost a floorplan change: at the top left the bigger macro left a 98 µm window for all left-right traffic and global routing overflowed 4,368 times, so the data memory moved to the top centre, between the instruction memories.
+- **Four-register `CSTORE`, then two.** First `CSTORE` took four freely chosen 8-bit registers (decision 12, accepting a fourth read port); with 16-bit registers it takes two.
+- **"Claim a halted core's pins", then a FREE owner state.** Pins now never move on their own (decision 13), so a debugger halting a core cannot change what the pins do.
+- **Write buffers, then the writing port.** The v3 spec planned two write buffers per data-memory port, with a formal proof, so a read during the other core's write returns defined bytes. As built, that read is moved onto the writing port instead: no buffers, and the formal check (`formal/dmem.sby`) checks the new behaviour.
 
 ## 3. Protocols shown
 
-> Word counts and programs are v2's. They are re-measured as the examples are ported (build step 6); expect the larger ones to shrink by about a third with immediate branches, side-set and `DJNZ`. Add the three v3-only demos: USB packets from the host through data memory, a hot-swap with `CSTORE`, an I2C target.
+Word counts are from assembling each program with `test/assembling/assembler.py` (one 32-bit word per instruction). Every program runs in a cocotb test against a model of the other device.
 
 | Protocol | Program | Words | Speed | What it shows |
 |---|---|---|---|---|
-| UART TX | `test_program.asm` | 11 | 115200 baud | Serial unit + firmware start/stop bits, cycle-counted |
+| UART TX | `test_program.asm` | 10 | 115200 baud | Serial unit + firmware start/stop bits, cycle-counted |
 | UART echo | `uart_echo.asm` | 15 | 115200 baud | `WAIT` for the start bit, mid-bit sampling, tolerates ±2 % baud error |
-| UART bridge | `uart_full_duplex_rx/tx.asm` | 11 + 11 | 115200 baud | Two cores and the mailbox: receive and transmit at once |
-| SPI 4-wire | `spi_4wire.asm` | 12 | 7.5 MHz | Hardware clock side-set, MSB first, chip-select in firmware |
-| SPI 3-wire | `spi_read.asm` | 16 | 7.5 MHz | Line turnaround: releasing the data pin for the reply |
-| SPI modes 0-3 | `spi_modes.asm` | 54 | firmware clock | Any clock polarity and phase, full duplex |
-| I2C | `i2c_rw.asm` | 98 | ~375 kHz | Open-drain via release, clock stretching via `WAIT`, ACK/NACK, subroutines |
-| PS/2 | `ps2_rx.asm` | 43 | device clock | `WAIT` does all timing; parity and framing checks; results logged with `STORE` |
-| SWD | `swd_read.asm` | 71 | firmware clock | Arm debug: turnarounds both ways, ACK, parity |
-| Low-speed USB TX | `usb_ls_tx.asm` + `usb_ls_packet.asm` | 43 + 62 | 1.5 Mbit/s | NRZI, bit stuffing, CRC16 split over two cores; 40 cycles on every path |
-| WS2812 | `ws2812.asm` | 47 | 800 kHz | 75 cycles on every bit path; colours read from a table with `LOAD` |
-| 1-Wire | `onewire_rom.asm` | 75 | standard speed | Reset, presence, Read ROM; open-drain; stops when no device answers |
-| DS18B20 | `ds18b20_temp.asm` | 84 | standard speed | A real sensor: conversion polled to the end, scratchpad read, CRC and °C on the host |
-| Upper-case echo | `uart_full_duplex_rx.asm` + `uart_upper_tx.asm` | 11 + 18 | 115200 baud | One core receives while the other processes and answers |
-| NEC IR | `nec_ir.asm` | 73 | 562.5 µs units | Pulse-width decoding with checks, repeat codes and noise ignored |
+| UART TX of host data | `uart_tx_host.asm` | 16 | 115200 baud | The host writes new messages into the data memory while the core runs |
+| UART bridge | `uart_full_duplex_rx/tx.asm` | 7 + 10 | 115200 baud | Two cores and the mailbox: receive and transmit at once |
+| Upper-case echo | `uart_full_duplex_rx.asm` + `uart_upper_tx.asm` | 7 + 16 | 115200 baud | One core receives while the other processes and answers |
+| SPI 4-wire | `spi_4wire.asm` | 11 | 7.5 MHz | Hardware clock side-set, MSB first, chip-select in firmware |
+| SPI 3-wire | `spi_read.asm` | 15 | 7.5 MHz | Line turnaround: releasing the data pin for the reply |
+| SPI modes 0-3 | `spi_modes.asm` | 44 | firmware clock | Any clock polarity and phase, full duplex |
+| I2C | `i2c_rw.asm` | 93 | ~375 kHz | Open-drain via release, clock stretching via `WAIT`, ACK/NACK, subroutines |
+| PS/2 | `ps2_rx.asm` | 35 | device clock | `WAIT` does all timing; parity and framing checks; results logged with `STORE` |
+| SWD | `swd_read.asm` | 66 | firmware clock | Arm debug: turnarounds both ways, ACK, parity |
+| WS2812 | `ws2812.asm` | 27 | 800 kHz | 75 cycles on every bit path; colours read from a table with `LOAD` |
+| 1-Wire | `onewire_rom.asm` | 57 | standard speed | Reset, presence, Read ROM; open-drain; stops when no device answers |
+| DS18B20 | `ds18b20_temp.asm` | 65 | standard speed | A real sensor: conversion polled to the end, scratchpad read, CRC and °C on the host |
+| NEC IR | `nec_ir.asm` | 49 | 562.5 µs units | Pulse-width decoding with checks, repeat codes and noise ignored |
+| Low-speed USB TX, firmware coding | `usb_ls_tx.asm` + `usb_ls_packet.asm` | 40 + 32 | 1.5 Mbit/s | NRZI, bit stuffing and CRC16 in firmware, split over two cores; 40 cycles on every path |
+| Low-speed USB TX, helpers | inline in `test_usb_ls_tx_helpers` | | 1.5 Mbit/s | The same packets from one core: the serial unit does NRZI, stuffing, the D+/D- pair and EOP, the CRC unit does CRC16, the payload comes from the host FIFO |
+| Low-speed USB receive, helpers | inline in `test_usb_ls_rx_helpers` | | 1.5 Mbit/s | NRZI decode, unstuffing, SE0 end of packet, CRC check; the sender runs 2.5 % slow and `RESYNC` keeps the sample point inside the bit |
+| Low-speed USB device | `usb_ls_device.asm` | 146 | 1.5 Mbit/s | A full control read (SETUP + GET_DESCRIPTOR, three IN stages, status stage, then a second request): token CRC5 and data CRC16 checked, DATA0/DATA1 toggles, every answer 2 to 7.5 bit times after the host's packet; bad packets and other addresses get no answer |
+| 10BASE-T transmit | `eth_10bt_tx.asm` | 50 | 10 Mbit/s | Manchester with TD- the complement of TD+, frames up to the 1514-byte maximum from the data memory with no gap, FCS (CRC-32) from the CRC unit, TP_IDL and link pulses |
+| Protocol hot-swap | inline in `test_cstore_hot_swap` | | | Core 1 rewrites a word of core 0's running program with `CSTORE` |
+| Host patch | inline in `test_host_patches_running_core` | | | The host rewrites a running core's program word through port B; the core never misses a fetch |
 
-None of the protocols after SPI use protocol hardware: they are written entirely in the ISA. That is the strongest evidence for the flexibility claim.
+None of the protocols after SPI use protocol hardware beyond the serial unit and the CRC unit: they are written entirely in the ISA. That is the strongest evidence for the flexibility claim.
 
-**[you]** Which one surprised you, or was hardest to fit into the cycle budget.
+**Which were hardest.** The record points at three:
+- **Low-speed USB device** is the largest program (146 words). A device must answer within 7.5 bit times of the host's packet, so CRC5 and CRC16 checking, the DATA0/DATA1 toggle and the address check all have to finish inside that window. Its mutation run found an equivalent mutant: an instruction whose removal changed nothing, which turned out to be redundant and was deleted.
+- **Firmware USB transmit and WS2812** need equal-length paths: every branch of the bit loop takes exactly 40 cycles (USB) or 75 cycles (WS2812), so a bit's timing never depends on its value. This is what the 2-cycle-always jumps are for.
+- **10BASE-T** runs at 6 clocks per bit at 60 MHz, which leaves no time to start each byte in firmware. It needed the serial unit's gapless chaining; the test fails on a single missing clock between bytes.
+
+The UART bridge found a bug in its own program during development: on a slow sender the receiver re-armed on the last data bit; the ±2 % sender in the test caught it.
 
 ## 4. Verification
 
 ### Approach
 
-> v3 keeps this approach and adds a verification gate on every build step (directed tests, a place in the random test, formal properties where the spec asks, a mutation run with survivors explained) and a functional coverage report (instruction x condition x stall, every host command, every memory conflict case). Describe both here once they exist.
+Every v3 build step had a verification gate (decision 18): directed tests, a place in the random test, formal properties where the spec asked for them, and a mutation run with every survivor explained. The gates produced two reports, both finished:
+- **Functional coverage** (`verif/coverage.md`, generated by `tools/coverage.py` from a monitor bound into the RTL): 140 of 140 points covered by the 63 tests: every instruction on both cores, instructions under each stall and condition, every host command, every memory and port conflict case.
+- **Mutation testing** (`verif/mutation.md`, `tools/mutate.py`): 54 deliberate bugs in the v3 additions (CRC unit, line coding, chaining and resync, host FIFOs and IRQ, write protection, and the three review fixes). 50 are caught by a simulation test and one more by a formal check; the three left are explained in the report, and none is a behaviour a program can see.
 
-- **Pins only.** Every test drives and observes the chip only through its 24 pins, the way the real host does, with no internal signal names. So the same tests run on the RTL and on the gate-level netlist, where internal names no longer exist.
+How the tests work:
+- **Pins first.** The tests drive and observe the chip through its 24 pins, the way the real host does. So the same tests run on the RTL and on the gate-level netlist, where internal names no longer exist. One exception: `test/test_verif.py` also watches a few internal RTL signals, to prove that a race it set up (for example the same-clock cross read of one data-memory word) really happened. Those extra checks run on the RTL only; on the gate-level netlist the same tests still run and check the pins.
 - **The host models the other device.** Tests don't check that "the shift register held the right value". They model a real receiver or sender and check what it sees:
   - a UART receiver that checks every edge to within 2 % of a bit, and a sender running 2 % fast and 2 % slow;
   - SPI slaves for all four modes that sample only on the right edge;
   - an I2C bus with pull-ups and a clock-stretching slave, checking SDA never changes while SCL is high and the fast-mode timing;
-  - a USB decoder that undoes NRZI and stuffing on the 40-cycle grid and checks the CRC;
+  - a USB host that decodes NRZI and stuffing, checks CRC5/CRC16 and the turnaround time, and sends corrupted packets;
+  - a 10BASE-T receiver that checks every bit cell, the preamble, the FCS, TP_IDL and the link pulses;
   - an SWD target that fails the test if the chip drives SWDIO during the target's turn;
   - a 1-Wire device with a real ROM code and CRC, an NEC remote, a WS2812 that measures every pulse.
 - **Constrained-random programs** on both cores at once: random ALU ops, branches, calls, `LOAD`/`STORE`, shifts and pin writes, compared with a Python model on every register, every pin and the exact cycle count.
-- **Formal checks** (SymbiYosys): the mailbox is proved correct for every reachable state against a reference queue; the memory wrapper (forwarding, write priority) is checked for 12 cycles from any state in both builds; the core's control flow is checked for 20 cycles against an independent model with any instruction stream and any HALT timing: every instruction runs exactly once, from the right address, with exactly the documented bubbles after jumps, `STORE` and `LOAD`, and nothing happens while halted. The formal checks run in CI.
-- **The real host script** (`flexpio_host.py`, which runs on the demo board) is tested against the simulated chip through a fake board.
-- **Every test was checked against broken designs (mutation testing).** A test that passes on a broken chip proves nothing. Each test was run against deliberately broken copies of the RTL or program, and had to fail:
+- **Formal checks** (SymbiYosys, run in CI):
+  - `mailbox.sby`: the mailbox against a reference queue, proved for every reachable state;
+  - `host_flags.sby`: the sticky flags in the host port, proved for every reachable state (an event in the clock the host clears the flags still sets its flag);
+  - `dmem.sby`: the shared data memory against a reference byte for any core and host requests, 16 cycles from reset: no write lost, every read returns the right value, the collision flag exactly when both cores write one byte;
+  - `imem.sby`: each instruction memory, 12 cycles: every fetch returns the word as written, including a write in the same cycle, and the port B priority;
+  - `core.sby`: the core's control flow against an independent model, 18 cycles, for any instruction stream and any HALT and RESTART timing: every instruction runs exactly once, from the right address, with exactly the documented bubbles, and nothing happens while halted.
+- **The real host script** (`flexpio_host.py`, written for the demo board) is tested against the simulated chip through a fake board.
+- **Every test was checked against broken designs.** A test that passes on a broken chip proves nothing. Beyond the v3 mutation report, each test was run against deliberately broken copies of the RTL or program when it was written, and had to fail:
 
 | Test | Broken copies it caught |
 |---|---|
@@ -117,55 +145,61 @@ None of the protocols after SPI use protocol hardware: they are written entirely
 | 10BASE-T transmit | FCS not complemented, FCS halves swapped, CRC bit order, 6-byte preamble, 11 Mbit/s, no chaining (gaps), TP_IDL too short / too long / missing, 5-clock link pulse, last byte dropped (11 of 11) |
 
 ### What verification found
-- **A test that could not fail.** While halted, the decoder sees the loader's address, not the instruction at the PC. So the first "halt must not repeat side effects" test passed even with the halt gating removed. Mutation testing showed it.
+- **A test that could not fail.** While halted, v1's decoder saw the loader's address, not the instruction at the PC. So the first "halt must not repeat side effects" test passed even with the halt gating removed. Mutation testing showed it.
 - **A wrong hand-assembled word:** `9720` (XOR) where `9F20` (NOT) was intended. The assembler's self-check exposed it.
 - **A bug in an example program:** the NEC decoder checked for a repeat code too early; its test caught it.
-- **Design bugs found in review or by tests:**
-  - side effects repeating while halted;
-  - a multiple-driver bug on the pins;
-  - `IN_S` results never being written to the register file;
-  - the DELAY count restarting on halt.
-
-  **[you]** List the ones you remember fixing, with what the symptom was.
+- **Design bugs, each with the symptom that exposed it** (from the review and build log):
+  - side effects repeating while halted: a non-idempotent `ADD R5, R5, R1` ran again on resume;
+  - a multiple-driver bug on the pins, found in review of the top level;
+  - `IN_S` results never reaching the register file: the decoder still blocked the register write;
+  - `DELAY` restarting after a halt and resume: the delay took longer than written;
+  - in the v2 pipeline, found by tracing simulations: taken conditional jumps not counted as jumps, the memory read disabled while halted in a stall, the loader's word executing on the cycle HALT fell, and a resume during a bubble repeating the jump;
+  - a bug in the first-start handover of the memory port from the loader to the core, found by tracing when the instruction register was added;
+  - three behaviours found in the v3 review and fixed (2026-12-12): `BRQ ROOM` to a core with no queue was always taken; a sticky flag set in the same clock as the host's clear was lost; and a CRC bit fed by the serial unit was dropped while a `CRC` instruction was shifting. Each has a check that fails on the old RTL (`test_jmpr_brq`, `formal/host_flags.sby`, `test_crc_feed_overlap`).
 - **A hang instead of a failure.** An old test once waited forever for edges on the wrong pin. All waits now have limits, so a broken design fails in seconds.
 
 ### Gate level
-The cocotb tests run on the routed netlist (with the SRAM's behavioural model) in CI after every hardening run. On the tapeout candidate all 44 tests pass at gate level, the same 44 that pass on the RTL (run 48835312982).
+The cocotb tests run on the routed netlist (with the SRAM's behavioural model) in CI after every hardening run. On the tapeout build all 63 tests pass at gate level, the same 63 that pass on the RTL (run 49400241905).
 
 ## 5. Physical design
 
-| | v3 (tapeout candidate) | v2 (`2953161`) |
+| | v3 (tapeout build, `257c558`) | v2 (`2953161`) |
 |---|---|---|
-| Area | 8x4 tiles, 67.7 % utilisation with the macros, 48.0 % standard cells | 8x4 tiles, 17.3 % |
+| Area | 8x4 tiles, 68.1 % utilisation with the macros, 48.8 % standard cells | 8x4 tiles, 17.3 % |
 | Memory | three IHP dual-port SRAM macros: 512 x 32 per core, 1024 x 16 shared data memory | one 512 x 16 |
-| Standard cells | 25,396 (2,304 flip-flops) | 8,477 |
+| Standard cells | 25,688 (2,304 flip-flops) | 8,477 |
 | Clock | 60 MHz (16.7 ns) | 60 MHz |
-| Worst setup slack (slow corner, 1.08 V, 125 °C) | +1.68 ns | +4.47 ns |
-| Worst hold slack (fast corner) | +0.07 ns | +0.06 ns |
-| Power | 10.6 mW | 6.4 mW |
-| DRC / LVS / precheck | clean / match / pass | clean / match / pass |
-| Open warnings | 32 max slew, 55 max capacitance, 163 max fanout, 5 antenna nets | |
+| Worst setup slack (slow corner, 1.08 V, 125 °C) | +1.51 ns | +4.47 ns |
+| Worst hold slack (fast corner) | +0.11 ns | +0.06 ns |
+| Power | 10.5 mW | 6.4 mW |
+| DRC / LVS / antenna / precheck | clean / match / 0 nets / pass | clean / match / 0 / pass |
+| Open warnings | 20 max slew, 16 max capacitance, 152 max fanout | |
+
+The slacks are from the flow's sign-off timing analysis after routing, on parasitics extracted from the layout, at three corners, with the template's 0.25 ns clock uncertainty and ±5 % derate included.
 
 The open warnings are reported, not hidden:
-- **Max slew (32):** 24 on SRAM macro inputs: 15 on the data memory (its pins sit on its top edge, far from the cores) and 9 on the instruction memories, worst 1.68 ns against the macro's 0.595 ns limit; and 8 pins on two internal nets at up to 2.90 ns against the cells' 2.51 ns. Every path still meets setup and hold at all three corners, with the slews included.
-- **Max capacitance (55):** all on SRAM macro outputs (55 at the fast corner; at the slow corner 54: 3 on the data memory, 51 on the instruction memories). The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
-- **Max fanout (163):** all are clock-tree buffers, the leaf buffers driving 15-17 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
-- **Antenna (5 nets):** five Metal3 nets into instruction-memory pins after diode insertion (core 1's memory: `A_ADDR[1]` ratio 1.84, `A_ADDR[4]` 1.62, `B_WEN` 1.45; core 0's: `B_DIN[29]` 1.74, `B_ADDR[2]` 1.24). The Tiny Tapeout precheck passes.
+- **Max slew (20):** 18 on SRAM macro inputs: 12 on the data memory (its pins sit on its top edge, far from the cores) and 6 on core 1's instruction memory, worst 1.84 ns against the macro's 0.595 ns limit; and 2 pins on one internal net at up to 2.89 ns against the cells' 2.51 ns. Every path still meets setup and hold at all three corners, with the slews included.
+- **Max capacitance (16):** all on SRAM macro outputs. The macro library allows only 0.064 pF on its outputs, and each output drives several gates. The timing analysis includes the load.
+- **Max fanout (152):** all clock-tree buffers, the leaf buffers driving 10-19 flip-flops against a limit of 8. Clock-tree synthesis sizes them for its own skew targets, and hold is met.
 
-Routing all of v3 took three flow settings, each commented and reversible in `src/config.json`:
+**Antenna: 5 → 2 → 0.** With the flow's default repair, five Metal3 nets into instruction-memory pins stayed over the antenna limit. Ten repair iterations with a 30 % margin brought it to two: core 0's `B_DIN[19]` and `B_DIN[29]` (1.82x and 1.72x), on port B, the instruction memory's only write port. The antenna report showed why repair could not fix them: no diode sat on their Metal3 piece, because the keep-out over the gap above that memory had no cell rows, so the repair's diodes were placed far away and joined through Metal4. The fix treats the cause: the keep-out now starts two cell rows higher, leaving a strip of rows right above the pins, and a small flow step (`librelane_plugin_pin_diodes.py`, `odb_pin_diodes.py`, config `PIN_DIODES`) puts a diode on each of the two nets there before antenna repair. The first try, two 20 µm windows instead of a full-width strip, failed placement and left the windows unpowered.
+
+**SRAM hold bound.** The PDK has the SRAM's fast timing library only at -55 °C, which the flow uses for the -40 °C fast corner. The SRAM's hold requirements grow from fast to typical, so a report-only step of every build (`tools/sta/macro_pins.tcl`) bounds the real -40 °C case with fast cells and the SRAM's typical library. When the pin-diode build re-placed the design, that bound fell to -0.027 ns while sign-off still passed. Place and route now reads `src/pnr.sdc`, which scales the SRAM hold checks by 1.8 so that hold repair covers the bound; sign-off reads `src/signoff.sdc`, the generic constraints unchanged. In the tapeout build hold into the SRAM pins is +0.258 ns at the fast corner and +0.151 ns in the bound, and setup is +1.51 ns.
+
+Routing all of v3 took these flow settings, each commented and reversible in `src/config.json`:
 - The global router keeps a reserve on every layer (default 30 %). With every v3 feature, global routing overflowed 2,412 times at 30 %, 9 at 15 % and 0 at 10 %, and most of the overflow was short nets above the data memory being forced across the macro. The tapeout build uses 15 %. Detailed routing still uses the real tracks, and DRC is clean.
 - Clock nets on Metal3/Metal4 only: the main clock route had been running along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
 - A 25 µm halo around the SRAM macros, which keeps cells away from the macros' pin edges.
-- A trial RTL change, pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction (about one flop and 32 multiplexers per core), moved setup slack from +1.50 to +2.35 ns (run 48835312982). It needed the 10 % reserve, and with the later RTL fixes its single-threaded detailed routing ran past GitHub's 6 h job limit three times, so the tapeout build leaves it out (+1.68 ns).
+- Stronger antenna repair and the two pin diodes (above). OpenROAD runs on 4 threads: it had been running on one, and the GDS job fell from 4 h 26 min to 2 h 40 min.
+- A trial RTL change, pre-decoding the register-file read addresses and the ALU immediate select from the fetched instruction, moved setup slack from +1.50 to +2.35 ns (run 48835312982). It needed the 10 % reserve, and with the later RTL fixes its detailed routing ran past GitHub's 6 h job limit, so the tapeout build leaves it out.
 
-The timing story is worth telling.
-- The first run met timing at 50 MHz but showed that paths ending at output pins would fail at 60 MHz (TT assumes 4 ns of external delay). Registering the outputs fixed that.
-- v1 kept its program in flip-flops (2,048 of its 2,293 flops). v2 moved to an SRAM macro: four times the memory for less area, but the macro's slow read output landed on the decode path.
-- An instruction register with registered decode flags took the SRAM output off the execute path; slack went from −0.02 ns (first SRAM run, `eb2e806`) to +5.25 ns (`9497cf7`), and stayed between +3.9 and +5.3 ns as v2's later features were added.
-- Hold margin: raising the flow's hold margin padded a path that the setup-critical next-PC path also uses, so the margin was tuned by hand (design notes, step 9-10).
-- v3's riskiest part is physical: three SRAM macros in two rows, with power stripes extended around them, leaving a band about 270 µm tall for logic under the I/O pins. It is checked first (build step 0), together with an early timing run of the `LOAD` path.
-
-**[you]** What each fix bought, in your own words.
+**The timing story, and what each fix bought:**
+- **Registered outputs** (v1): the first run met timing at 50 MHz, but paths ending at output pins would fail at 60 MHz (Tiny Tapeout assumes 4 ns of external delay). Registering the outputs made 60 MHz possible, for one cycle of pin latency.
+- **Instruction register** (v2): moving the program into SRAM put the macro's slow read output on the decode path. An instruction register with registered decode flags took it off the execute path: setup went from −0.02 ns (first SRAM run, `eb2e806`) to +5.25 ns (`9497cf7`), and stayed between +3.9 and +5.3 ns as v2's later features were added.
+- **Post-global-route repair** (v3): the last setup repair had run on placement estimates, which saw −0.6 ns where sign-off found −6.9 ns. The flow now repairs setup again after global routing, and asks both repairs for extra margin (4 ns after placement, 6 ns after global routing), because their wire estimates are optimistic.
+- **RTL retiming in v3:** registering the host's restart pulse, reading the source registers one cycle early into flops, and registering the host's PEEK index and the sticky-flag events each removed the worst path of its run, with the same cycle counts; all tests passed after each.
+- **Hold margin:** raising the flow's hold margin padded a path that the setup-critical next-PC path also uses, so the margin was tuned by hand. A trial at 0.2 ns gained +0.06 ns of hold for −0.75 ns of setup and was not adopted.
+- **The floorplan:** three SRAM macros in two rows, with power stripes extended around them (Tiny Tapeout's `ExtendPowerStripes` step), leaving a band about 270 µm tall for logic under the I/O pins. This was the riskiest part of v3, so it was built first (build step 0) with an early timing run of the `LOAD` path. It held; the change to a 2 KB data memory later moved that macro to the top centre (section 2).
 
 ## 6. Limits and future work
 - `IN_S` is limited to 10 Mbit/s by the input synchronisers.
@@ -173,19 +207,22 @@ The timing story is worth telling.
 - The SRAMs have no reset, so the host must load a program after power-up. This is by design.
 - The host port runs at most f_clk / 6 (about 1 MB/s at 60 MHz).
 - More cores: the mailbox, pin owners, `CSTORE` and host commands already take a 3-bit core number and the RTL is parameterised by `NUM_CORES`; the limit is area (one 512 x 32 SRAM per core).
-- Stretch goals: a low-speed USB device answering a full control transfer (GET_DESCRIPTOR) and 10BASE-T transmit (up to 1514-byte frames from the 2 KB data memory, FCS by the CRC unit, link pulses) are shown in simulation against host and receiver models. Not done: 10BASE-T receive, and USB enumeration on a real PC. 10BASE-T on silicon also needs a ±100 ppm clock, which depends on the board's clock source.
-- Not yet tried on hardware.
-- Same-word read-during-write in the data memory relies on the SRAM returning the newly written word when a port reads and writes together. The IHP behavioural model does this, and every simulation and formal check uses that model, but no datasheet statement was found: it is an assumption about the silicon. If it is wrong, only a core reading the exact word the other core writes in the same cycle is affected.
+- Stretch goals: a low-speed USB device answering a full control transfer (GET_DESCRIPTOR) and 10BASE-T transmit are shown in simulation against host and receiver models. Not done: 10BASE-T receive, and USB enumeration on a real PC. 10BASE-T on silicon also needs a ±100 ppm clock, which depends on the board's clock source.
+- Nothing has run on hardware yet, and the board script (`test/host/flexpio_host.py`) has only run against the simulated chip through a fake board.
+- Same-word read-during-write in the data memory relies on the SRAM returning the newly written word when a port reads and writes together. The IHP behavioural model does this, and every simulation and formal check uses that model, but no datasheet statement was found: it is an assumption about the silicon. If it is wrong, only a core reading the exact word the other core writes in the same cycle is affected; firmware that hands buffers over with the mailbox does not depend on it.
+- The antenna fix (pin diodes and the keep-out edge) fits this exact layout: any later RTL or floorplan change must re-check the antenna count.
 
 ## 7. Use of AI tools
 
-**[you]** Rewrite this in your own words; the log in `docs/design-notes.md` has every entry.
+Two AI tools were used. The numbers below come from the git history (a commit counts as AI-assisted when it carries a `Co-Authored-By: Claude` trailer) and from the dated AI-use record in `docs/design-notes.md`.
 
-- **Before 2026-10-31: Gemini,** for concepts and scaffolding.
-- **The ISA rewrite and core RTL:** written by me.
-- **From 2026-11-29: Claude (Claude Code)** as tutor and reviewer. It:
-  - explained concepts as they came up;
-  - reviewed my RTL and pointed out bugs, which I fixed;
-  - wrote most testbenches, the cocotb tests, the formal checks, the example programs and documentation drafts (including this one);
-  - wrote some RTL, listed in the log: early small pieces, and later `LOAD` (with its auto-increment), the shift ops and the `WAIT` timeout.
-- **Design decisions:** I made them, and Claude proposed options. Each contribution is dated in the AI-use log.
+- **Gemini (before 2026-10-31):** explanations of concepts and scaffolding for an earlier design, which was then replaced.
+- **The rewrite (2026-10-31 to 11-02):** the new 16-bit ISA and its RTL, written by the user. The ISA was designed by the user in a shared sheet.
+- **Claude (Claude Code), from 2026-11-29:**
+  - **v1 and the first half of v2:** the user wrote most of the RTL (top level, stall logic, loader, debug view, serial unit, the v2 pipeline, the dual-port memory and pin controller, the config registers); Claude explained concepts, reviewed every step and found bugs that the user fixed, and wrote some pieces itself (the jump unit, the CALL/RET program counter, decoder outputs, the pin driver, the registered memory write port). Of the 18 commits touching `src/` up to the `v1-single-core` tag, 7 carry a Claude trailer; between v1 and `v2-dual-core`, 22 of 28.
+  - **The rest of v2, from 2026-12-04, and all of v3:** Claude wrote the RTL at the user's request (the second core, mailboxes, write priority, the SRAM integration, the instruction register, paging; then every v3 block: the 32-bit core, host port, data memory, CRC unit, line coding, host FIFOs). Every one of the 66 non-merge commits that touch `src/` since the `v2-dual-core` tag carries a Claude trailer. Of the current RTL in `src/` (18 files, without the SRAM models), 97.9 % of the lines were last changed in a Claude-co-authored commit.
+  - **Flow and physical design:** written by Claude: the macro placement and power-stripe setup, the routing trials, the timing fixes, the antenna fix and the SDC split.
+  - **Tests, formal checks, examples, tools and docs:** written by Claude: the cocotb tests (61 of the 76 commits touching `test/`), the coverage and mutation tools and reports, all five formal checks (14 of 14 commits), the v3 example programs and assembler (18 of 20 commits), `docs/isa.md` (9 of 9), `docs/info.md` (18 of 20), the README (29 of 37) and this write-up.
+- **What the user did:** set the goal and the scope, made the architecture decisions (the 18 v3 decisions in `docs/design-notes.md` and the choices in v1 and v2, for example the 2-deep mailbox queues, decode in its own pipeline stage, the 3-cycle `STORE`, the FREE pin owner state, 16-bit registers and the 2 KB data memory), approved each step before it merged, and decided what reached the tapeout branch. Claude proposed options and wrote them up; the decisions are dated in the record.
+- **Reviews:** a separate Claude session acted as a judge, reviewing the design against the challenge rules in several rounds; its findings were worked through and are in the log.
+- **This write-up:** drafted by Claude at the user's request, from the record.

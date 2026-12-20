@@ -175,4 +175,10 @@ Details of every run are in `docs/design-notes.md`.
 
 ## Use of AI tools
 
-The RTL is mostly my own work. Gemini helped with concepts before the ISA rewrite. From 2026-11-29, Claude (Claude Code) has been used as a tutor and reviewer, and wrote some testbenches and small parts of the design. Each contribution is logged in the "AI-use record" in [`docs/design-notes.md`](docs/design-notes.md).
+Gemini helped with concepts and scaffolding for an earlier design, before the ISA rewrite. The rewrite (the 16-bit ISA and v1's RTL, 2026-10-31 to 11-02) is my own work. From 2026-11-29 Claude (Claude Code) was used, first as a tutor and reviewer and then as the main implementer:
+- **v1 and the first half of v2:** I wrote most of the RTL; Claude reviewed it, found bugs that I fixed, and wrote some pieces (listed in the log).
+- **The rest of v2 and all of v3:** Claude wrote the RTL at my request. All 66 non-merge commits touching `src/` since the `v2-dual-core` tag carry a Claude co-author trailer, and 97.9 % of the current RTL lines were last changed in such a commit.
+- **Flow and physical design, tests, formal checks, example programs, tools and docs** (including this README and the write-up): written by Claude.
+- **Decisions:** I set the goals and made the architecture decisions (the 18 v3 decisions and the earlier ones in [`docs/design-notes.md`](docs/design-notes.md)) and approved what reached the tapeout branch; Claude proposed options. A separate Claude session reviewed the design against the challenge rules.
+
+Each contribution is dated in the "AI-use record" in [`docs/design-notes.md`](docs/design-notes.md); `docs/writeup-draft.md` section 7 has the full breakdown.
