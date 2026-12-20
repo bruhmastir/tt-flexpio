@@ -190,7 +190,7 @@ The three macros take about a third of the die, and in one row they would be wid
 
 ### Routing
 Routing needed four flow settings, each commented and reversible in `src/config.json`:
-- **Global-router reserve 0.15 instead of 0.3.** With every v3 feature, global routing overflowed 2,412 times at 0.3, 9 at 0.15 and 0 at 0.10. Most of the overflow was short nets above the data memory being forced across the macro. Detailed routing still uses the real tracks, and DRC is clean. 0.10 was rejected: its detailed routing ran past GitHub's 6-hour job limit.
+- **Global-router reserve 0.15 instead of 0.3.** With every v3 feature, global routing overflowed 2,412 times at 0.3, 9 at 0.15 and 0 at 0.10. Most of the overflow was short nets above the data memory being forced across the macro. Detailed routing still uses the real tracks, and DRC is clean. 0.10 was rejected: it routed the timing pre-decode build once in 267 min (run 48835312982), close to GitHub's 6-hour job limit, and later builds at 0.10 ran past it.
 - **Clock nets on Metal3/Metal4 only.** The main clock route had run along Metal2 through the busiest area, where most of the remaining detailed-routing violations were.
 - **A 25 µm halo around the SRAM macros**, which keeps cells away from the macros' pin edges.
 - **Stronger antenna repair** (10 iterations, 30 % margin), described below.
