@@ -180,6 +180,7 @@ After section 7: the serial unit (OUT_S / IN_S / RATE) as its own module, then p
 ## AI-use record (for the write-up)
 
 - **Summary (2026-12-20, from git and this log):** v1's RTL and the first half of v2's were written by the user, with Claude reviewing and contributing the pieces listed below (Claude co-author trailers on 7 of the 18 commits touching `src/` up to `v1-single-core`, 22 of 28 from there to `v2-dual-core`). From v2 step 6b part 5 (2026-12-04) on, and for all of v3, Claude wrote the RTL at the user's request: all 66 non-merge commits touching `src/` since `v2-dual-core` carry the trailer, and 97.9 % of the current RTL lines in `src/` were last changed in such a commit. The flow and physical work, the tests, formal checks, example programs, tools and docs (including the write-up) are Claude's. The user set the goals, made the architecture decisions (the v3 decisions 1-18 and the earlier ones in this file) and approved each step. A separate Claude session acted as the judge in the review rounds.
+  - 2026-12-20, Claude (judge's nit, user's standing go-ahead for judge suggestions): `docs/writeup-draft.md` renamed `docs/writeup.md`; the entries below keep the old name.
 - **Before the rewrite** (October 2026): Gemini helped explain concepts and with scaffolding.
 - **The rewrite** (`src/` new ISA, about 2026-10-31 to 11-02): all code written by the user. AI was only asked questions when stuck.
 - **From 2026-11-29: Claude (Claude Code).** Log here what Claude writes versus what the user writes.
