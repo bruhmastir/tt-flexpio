@@ -8,8 +8,8 @@ have all passed. Work happens on other branches and reaches `main` once its buil
 
 | Branch | What it is |
 |---|---|
-| `main` | **The tapeout branch.** Now `2bd664d`: the `257c558` build (GDS run 49400241905: setup +1.51 ns, hold +0.11 ns, 0 antenna nets, 63/63 gate-level tests) plus README-only commits; `e9a4315` was rebuilt on `main` with the same result (run 49674804491). |
-| `v3-docs` | Docs-only: the write-up rewritten from the record, the AI-use statement from the git history, this file. Goes into `main` once its docs and test runs pass and the user approves. |
+| `main` | **The tapeout branch.** Now the `257c558` build (GDS run 49400241905: setup +1.51 ns, hold +0.11 ns, 0 antenna nets, 63/63 gate-level tests) plus docs-only commits (the last ones from `v3-docs`); `e9a4315` was rebuilt on `main` with the same result (run 49674804491). |
+| `v3-docs` | Docs-only: the write-up rewritten from the record, the AI-use statement from the git history, this file. Approved by the user and merged into `main` (2026-12-20). |
 | `v3-docs-timing` | The timing session's write-up section 5 and README bring-up row; merged into `v3-docs`. |
 | `v3-pindiode` | The antenna fix (pin diodes, keep-out two rows higher) and the SRAM hold-check scale (`src/pnr.sdc` / `src/signoff.sdc`); contained in `main`. |
 | `v3-ant` | Antenna-repair trial (10 iterations, 30 % margin; 5 → 2 nets). Its config keys were taken into `main` by hand, so the branch itself is not contained. |
