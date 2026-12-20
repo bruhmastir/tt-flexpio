@@ -169,6 +169,7 @@ Details of every run are in `docs/design-notes.md`.
 | `test/assembling/` | assembler, its self-check, example programs |
 | `formal/` | SymbiYosys checks |
 | `test/host/flexpio_host.py`, `docs/demo.md` | MicroPython host for the demo board's RP2350, and how to run each demo |
+| `tools/board/bringup.py` | First-power-up checks for the demo board (SPI, config, both memories, self-test, FIFOs and IRQ, pin walk, clock sweep). Checked in simulation (`tools/board/run_sim.sh`); it has not run on real hardware |
 | `docs/isa.md` | instruction set reference |
 | `docs/design-notes.md` | design decisions, the v2 and v3 specs, hardening results, plan, and the record of AI use |
 | `info.yaml`, `src/config.json` | Tiny Tapeout project and flow configuration |
