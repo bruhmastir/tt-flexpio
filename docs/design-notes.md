@@ -534,7 +534,7 @@ As built, the pipeline is fetch (the SRAM registers the address), an instruction
 ### Mailboxes: detailed design (decided 2026-12-04: Claude's proposal; the user chose a 2-deep queue per direction and the status pages)
 **Where they live.** One shared `mailbox.v`, instantiated once in `project.v`, not inside the cores (a box is written by one core and read by another). For 2 cores it holds two boxes: `box[1][0]` (core 0 -> core 1) and `box[0][1]` (core 1 -> core 0). Generalises to `box[to][from]` for `from != to`.
 
-**Each box is a FIFO queue, `MBOX_DEPTH` = 2 (parameter, 1 or 2)** (user's idea, 2026-12-04): a sender does not stall just because the receiver is one message late. Order is kept (`RECV` takes the oldest). Two independent boxes were rejected: the receiver could not tell which came first. Storage per box: 2 x 8 data bits plus a 2-bit count (0, 1, 2). `MBOX_DEPTH` = 1 falls back to the single box if area or timing needs it, with no program changes. About 40 flops and 160 cells for 2 cores.
+**Each box is a FIFO queue, `MBOX_DEPTH` = 2 (parameter, 1 or 2)** (user's idea, 2026-12-04) (depth 2 confirmed by the user on 2026-12-20, after an earlier mention of depth 3): a sender does not stall just because the receiver is one message late. Order is kept (`RECV` takes the oldest). Two independent boxes were rejected: the receiver could not tell which came first. Storage per box: 2 x 8 data bits plus a 2-bit count (0, 1, 2). `MBOX_DEPTH` = 1 falls back to the single box if area or timing needs it, with no program changes. About 40 flops and 160 cells for 2 cores.
 
 In the rules below, "full" means the count equals `MBOX_DEPTH` and "empty" means the count is 0.
 
