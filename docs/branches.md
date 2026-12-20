@@ -1,4 +1,4 @@
-# Branches (2026-12-12)
+# Branches (2026-12-20)
 
 `main` is the tapeout branch and the GitHub default branch. It only ever moves forward (no
 force-push), and only to a commit whose GDS, precheck, gate-level test, RTL tests and formal checks
@@ -8,12 +8,16 @@ have all passed. Work happens on other branches and reaches `main` once its buil
 
 | Branch | What it is |
 |---|---|
-| `main` | **The tapeout branch.** Now: v3-final (`17f7d26`, every v3 feature, setup +1.50 ns, hold +0.10 ns; runs 48835303890 and 48881584933 passed everything). |
-| `v3-next` | The next candidate for `main`: docs, demos and tests (`v3-polish`), verification reports and tests (`v3-verif`) and three RTL fixes (`v3-quirks`), on v3-final's routing settings. |
-| `v3-full-pd` | The same content as `v3-next` plus the timing pre-decode (setup +2.35 ns in run 48835312982) and global-route reserve 0.10. Its detailed routing runs close to GitHub's 6 h job limit (267 min on 2026-12-11; over 360 min twice on 2026-12-12), so it is not the candidate unless it builds in time. |
-| `v3-final-pd` | The pre-decode candidate before the verification and RTL fixes were merged (`cba61db`). |
-| `v3-polish`, `v3-verif`, `v3-quirks` | Work branches, merged into `v3-next` and `v3-full-pd`. |
-| `v3-feat` | The branch the v3 features were developed on (contained in all of the above). |
+| `main` | **The tapeout branch.** Now `2bd664d`: the `257c558` build (GDS run 49400241905: setup +1.51 ns, hold +0.11 ns, 0 antenna nets, 63/63 gate-level tests) plus README-only commits; `e9a4315` was rebuilt on `main` with the same result (run 49674804491). |
+| `v3-docs` | Docs-only: the write-up rewritten from the record, the AI-use statement from the git history, this file. Goes into `main` once its docs and test runs pass and the user approves. |
+| `v3-docs-timing` | The timing session's write-up section 5 and README bring-up row; merged into `v3-docs`. |
+| `v3-pindiode` | The antenna fix (pin diodes, keep-out two rows higher) and the SRAM hold-check scale (`src/pnr.sdc` / `src/signoff.sdc`); contained in `main`. |
+| `v3-ant` | Antenna-repair trial (10 iterations, 30 % margin; 5 → 2 nets). Its config keys were taken into `main` by hand, so the branch itself is not contained. |
+| `v3-hold` | Hold-margin trial at 0.2 ns (hold +0.13 ns, setup +0.93 ns). Not adopted. |
+| `v3-pd-mt` | The timing pre-decode retried on 4 threads; its detailed routing still ran past the 6 h job limit. Not adopted. |
+| `v3-next`, `v3-full-pd`, `v3-final-pd` | Earlier candidates, all contained in `main`. |
+| `v3-polish`, `v3-verif`, `v3-quirks` | Work branches (docs and demos, verification reports and tests, three RTL fixes), contained in `main`. |
+| `v3-feat` | The branch the v3 features were developed on, contained in `main`. |
 
 Tags: `v1-single-core`, `v2-dual-core`, `v3-cp1-rtl-first-pass`, `v3-cp2-examples`, `v3-cp3-formal`,
 and `archive/v3-2k`, `archive/v3-opread` (older fallback builds with fewer features that passed the
